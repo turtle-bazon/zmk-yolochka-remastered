@@ -4,9 +4,12 @@
 config ZMK_STATUS_LEDS
     bool "Status LED group"
     depends on DT_HAS_WORLDSEMI_WS2812_SPI_ENABLED
+    select ZMK_LOW_PRIORITY_WORK_QUEUE
     default y
     help
       Drive the second LED group as status indicators: the underglow colour by
       default, with flashes for the active Bluetooth profile, the battery
       level and the active layer. The garland animation imitates a string of
       fairy lights.
+      Frames are drawn on the low-priority work queue so the blocking strip
+      write never delays key processing.

@@ -103,6 +103,23 @@ void stub_work_cancel(struct k_work *work);
 #define k_work_reschedule(work, delay) stub_work_reschedule((struct k_work *)(work), (delay))
 #define k_work_cancel_delayable(work) stub_work_cancel((struct k_work *)(work))
 
+/* Frames are drawn on ZMK's low-priority work queue. The test drives frames by
+ * hand, so the queue is only recorded: a frame must be aimed at it, never at
+ * the system queue, because the strip write blocks until the transfer ends. */
+extern int stub_lowprio_schedule_calls;
+
+struct k_work_q {
+    int unused;
+};
+
+struct k_work_q *zmk_workqueue_lowprio_work_q(void);
+
+void stub_work_reschedule_for_queue(struct k_work_q *queue, struct k_work *work,
+                                    k_timeout_t delay);
+
+#define k_work_reschedule_for_queue(queue, work, delay)                                          \
+    stub_work_reschedule_for_queue((struct k_work_q *)(queue), (struct k_work *)(work), (delay))
+
 /* The driver defines its handler itself and only needs the work item here. */
 #define K_WORK_DELAYABLE_DEFINE(name, handler) struct k_work name
 

@@ -25,6 +25,7 @@
 #include <zmk/events/layer_state_changed.h>
 #include <zmk/rgb_underglow.h>
 #include <zmk/status_leds.h>
+#include <zmk/workqueue.h>
 
 LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 
@@ -150,12 +151,10 @@ static void show(void) {
  * exposes no colour getter, but calc_hue(0) returns its stored colour
  * unchanged, so asking it for a zero-step gives the live colour. */
 static struct led_rgb underglow_colour(void) {
-    bool on = false;
-
-    if (zmk_rgb_underglow_get_state(&on) < 0 || !on) {
-        return (struct led_rgb){0};
-    }
-
+    /* The colour is mirrored whether or not the underglow is switched on. The
+     * shield turns the underglow off on battery (AUTO_OFF_USB), and following
+     * that here would leave the status LEDs dark exactly when the keyboard is
+     * used wirelessly, which reads as "the LEDs do not work". */
     struct zmk_led_hsb hsb = zmk_rgb_underglow_calc_hue(0);
     if (hsb.h == 0 && hsb.s == 0 && hsb.b == 0) {
         /* No underglow to mirror: fall back to the configured start colour. */
@@ -327,8 +326,15 @@ static void status_led_frame(struct k_work *work) {
 
 static K_WORK_DELAYABLE_DEFINE(frame_work, status_led_frame);
 
+/*
+ * Frames are drawn on ZMK's low-priority work queue, the one ZMK's own
+ * underglow and indicator LEDs use. A frame writes to the strip over SPI and
+ * blocks until the transfer completes; on the system work queue that write
+ * would sit in front of key event processing and make typing stutter.
+ */
 static void schedule_next_frame(void) {
-    k_work_reschedule(&frame_work, K_MSEC(FRAME_INTERVAL_MS));
+    k_work_reschedule_for_queue(zmk_workqueue_lowprio_work_q(), &frame_work,
+                                K_MSEC(FRAME_INTERVAL_MS));
 }
 
 /*

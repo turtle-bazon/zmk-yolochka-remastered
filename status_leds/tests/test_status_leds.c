@@ -43,6 +43,24 @@ void stub_work_reschedule(struct k_work *work, k_timeout_t delay) {
 
 void stub_work_cancel(struct k_work *work) { (void)work; }
 
+int stub_lowprio_schedule_calls = 0;
+
+struct k_work_q *zmk_workqueue_lowprio_work_q(void) {
+    static struct k_work_q lowprio;
+    return &lowprio;
+}
+
+void stub_work_reschedule_for_queue(struct k_work_q *queue, struct k_work *work,
+                                    k_timeout_t delay) {
+    (void)work;
+    if (queue == zmk_workqueue_lowprio_work_q()) {
+        stub_lowprio_schedule_calls++;
+    } else {
+        stub_schedule_calls++;
+    }
+    stub_last_delay_ms = delay;
+}
+
 int led_strip_update_rgb(const struct device *dev, struct led_rgb *pixels, size_t num_pixels) {
     stub_update_calls++;
     for (size_t i = 0; i < num_pixels && i < STRIP_LENGTH; i++) {
@@ -168,10 +186,31 @@ static void test_idle_mirrors_underglow(void) {
     frame();
     CHECK(!frame_all_dark(), "underglow on, but the LEDs are dark");
 
+    /* A shield with AUTO_OFF_USB switches the underglow off on battery. The
+     * colour is still mirrored: going dark here would make the status LEDs
+     * look broken exactly when the keyboard is used wirelessly. */
     stub_underglow_on = false;
     frame();
-    CHECK(frame_all_dark(), "underglow off, but the LEDs are lit");
+    CHECK(!frame_all_dark(), "underglow off, but the LEDs went dark");
     stub_underglow_on = true;
+}
+
+static void test_frames_run_on_low_priority_queue(void) {
+    current_test = "frames run on the low-priority queue";
+    /* A frame blocks in the SPI write. On the system queue that write would
+     * sit in front of key processing and make typing stutter, so every frame
+     * must be aimed at the low-priority queue instead. */
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+
+    int before_lowprio = stub_lowprio_schedule_calls;
+    int before_system = stub_schedule_calls;
+    schedule_next_frame();
+
+    CHECK(stub_lowprio_schedule_calls > before_lowprio,
+          "the next frame was not scheduled on the low-priority queue");
+    CHECK(stub_schedule_calls == before_system,
+          "a frame was scheduled on the system work queue");
 }
 
 static void test_idle_follows_live_colour(void) {
@@ -466,9 +505,10 @@ static void test_frames_rearm(void) {
     current_test = "the frame work re-arms";
     state.mode = STATUS_IDLE;
     state.garland = false;
-    int before = stub_schedule_calls;
+    int before = stub_schedule_calls + stub_lowprio_schedule_calls;
     frame();
-    CHECK(stub_schedule_calls > before, "the frame handler did not schedule the next frame");
+    CHECK(stub_schedule_calls + stub_lowprio_schedule_calls > before,
+          "the frame handler did not schedule the next frame");
     CHECK(stub_last_delay_ms == FRAME_INTERVAL_MS, "next frame delay is %lld, expected %d",
           (long long)stub_last_delay_ms, FRAME_INTERVAL_MS);
 }
@@ -518,10 +558,11 @@ static void test_init_fails_without_strip(void) {
 static void test_init_starts_frames(void) {
     current_test = "init starts the frames";
     stub_strip_ready = true;
-    int before = stub_schedule_calls;
+    int before = stub_schedule_calls + stub_lowprio_schedule_calls;
     int rc = status_leds_init();
     CHECK(rc == 0, "init failed with a ready strip");
-    CHECK(stub_schedule_calls > before, "init did not schedule a frame");
+    CHECK(stub_schedule_calls + stub_lowprio_schedule_calls > before,
+          "init did not schedule a frame");
 }
 
 static void test_colour_is_written_to_strip(void) {
@@ -761,6 +802,7 @@ static void test_scale_with_empty_and_full_input(void) {
 
 int main(void) {
     test_idle_mirrors_underglow();
+    test_frames_run_on_low_priority_queue();
     test_idle_follows_live_colour();
     test_idle_brightness_capped();
     test_live_colour_extremes();

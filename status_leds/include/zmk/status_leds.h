@@ -1,0 +1,14 @@
+/*
+ * Copyright (c) 2024 The ZMK Contributors
+ *
+ * SPDX-License-Identifier: MIT
+ */
+
+#pragma once
+
+/* Switches the status LED group between its status display and the garland
+ * animation. Returns 0 on success. */
+int zmk_status_leds_toggle_garland(void);
+
+/* True while the garland animation is showing. */
+bool zmk_status_leds_garland_active(void);

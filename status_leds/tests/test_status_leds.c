@@ -1,0 +1,527 @@
+/*
+ * Host test for the status LED driver.
+ *
+ * The real status_leds.c is compiled in, against stubs for Zephyr and ZMK, so
+ * the rendering logic is exercised rather than merely compiled. Frames are
+ * driven by hand: the test advances the clock and calls the frame handler.
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+
+#include "zmk_stubs.h"
+
+/* --- the real driver, compiled into this test --------------------------- */
+
+#include "../../src/status_leds.c"
+
+/* --- stubs -------------------------------------------------------------- */
+
+struct device stub_strip_device = {0};
+struct led_rgb stub_last_frame[STRIP_LENGTH];
+int stub_update_calls = 0;
+bool stub_strip_ready = true;
+bool stub_underglow_on = true;
+int stub_schedule_calls = 0;
+int64_t stub_last_delay_ms = 0;
+
+static int64_t fake_now = 0;
+
+/* Set by the test before dispatching an event. */
+static const struct zmk_battery_state_changed *next_battery = NULL;
+static const struct zmk_ble_active_profile_changed *next_profile = NULL;
+static const struct zmk_layer_state_changed *next_layer = NULL;
+
+int64_t k_uptime_get(void) { return fake_now; }
+
+void stub_work_reschedule(struct k_work *work, k_timeout_t delay) {
+    stub_schedule_calls++;
+    stub_last_delay_ms = delay;
+}
+
+void stub_work_cancel(struct k_work *work) { (void)work; }
+
+int led_strip_update_rgb(const struct device *dev, struct led_rgb *pixels, size_t num_pixels) {
+    stub_update_calls++;
+    for (size_t i = 0; i < num_pixels && i < STRIP_LENGTH; i++) {
+        stub_last_frame[i] = pixels[i];
+    }
+    return 0;
+}
+
+int device_is_ready(const struct device *dev) { return stub_strip_ready ? 1 : 0; }
+
+int zmk_rgb_underglow_get_state(bool *state) {
+    *state = stub_underglow_on;
+    return 0;
+}
+
+uint8_t zmk_battery_state_of_charge(void) { return 50; }
+
+int zmk_ble_active_profile_index(void) { return 0; }
+
+const struct zmk_battery_state_changed *as_zmk_battery_state_changed(const zmk_event_t *eh) {
+    (void)eh;
+    return next_battery;
+}
+
+const struct zmk_ble_active_profile_changed *
+as_zmk_ble_active_profile_changed(const zmk_event_t *eh) {
+    (void)eh;
+    return next_profile;
+}
+
+const struct zmk_layer_state_changed *as_zmk_layer_state_changed(const zmk_event_t *eh) {
+    (void)eh;
+    return next_layer;
+}
+
+/* --- harness ------------------------------------------------------------ */
+
+static int failures = 0;
+static const char *current_test = "";
+
+#define CHECK(cond, ...)                                                                       \
+    do {                                                                                       \
+        if (!(cond)) {                                                                         \
+            failures++;                                                                        \
+            printf("FAIL [%s] line %d: ", current_test, __LINE__);                             \
+            printf(__VA_ARGS__);                                                               \
+            printf("\n");                                                                      \
+        }                                                                                      \
+    } while (0)
+
+/* Drives one frame of the driver and advances the clock past it. */
+static void frame(void) {
+    status_led_frame(&frame_work);
+    fake_now += FRAME_INTERVAL_MS;
+}
+
+static void advance(int64_t ms) { fake_now += ms; }
+
+static void send_battery(uint8_t level) {
+    struct zmk_battery_state_changed ev = {.state_of_charge = level};
+    next_battery = &ev;
+    next_profile = NULL;
+    next_layer = NULL;
+    status_leds_listener_fn(NULL);
+    next_battery = NULL;
+}
+
+static void send_profile(uint8_t index) {
+    struct zmk_ble_active_profile_changed ev = {.index = index};
+    next_battery = NULL;
+    next_profile = &ev;
+    next_layer = NULL;
+    status_leds_listener_fn(NULL);
+    next_profile = NULL;
+}
+
+static void send_layer(uint8_t layer) {
+    struct zmk_layer_state_changed ev = {.layer = layer, .state = true};
+    next_battery = NULL;
+    next_profile = NULL;
+    next_layer = &ev;
+    status_leds_listener_fn(NULL);
+    next_layer = NULL;
+}
+
+static bool all_equal(struct led_rgb a, struct led_rgb b) {
+    return a.r == b.r && a.g == b.g && a.b == b.b;
+}
+
+
+static bool frame_all_dark(void) {
+    for (size_t i = 0; i < STRIP_LENGTH; i++) {
+        if (stub_last_frame[i].r || stub_last_frame[i].g || stub_last_frame[i].b) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static int frame_lit_count(void) {
+    int lit = 0;
+    for (size_t i = 0; i < STRIP_LENGTH; i++) {
+        if (stub_last_frame[i].r || stub_last_frame[i].g || stub_last_frame[i].b) {
+            lit++;
+        }
+    }
+    return lit;
+}
+
+/* --- cases -------------------------------------------------------------- */
+
+static void test_idle_mirrors_underglow(void) {
+    current_test = "idle mirrors underglow";
+    stub_underglow_on = true;
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+    frame();
+    CHECK(!frame_all_dark(), "underglow on, but the LEDs are dark");
+
+    stub_underglow_on = false;
+    frame();
+    CHECK(frame_all_dark(), "underglow off, but the LEDs are lit");
+    stub_underglow_on = true;
+}
+
+static void test_profile_flashes(void) {
+    current_test = "profile change flashes";
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+    send_profile(1);
+    CHECK(state.mode == STATUS_PROFILE, "profile change did not start a flash");
+
+    frame();
+    CHECK(!frame_all_dark(), "first flash frame is dark, expected lit");
+    advance(FLASH_MS / 2);
+    frame();
+    CHECK(frame_all_dark(), "second flash frame is lit, expected dark");
+}
+
+static void test_profile_flash_expires(void) {
+    current_test = "profile flash expires";
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+    send_profile(2);
+    advance(FLASH_MS * 3);
+    frame();
+    CHECK(state.mode == STATUS_IDLE, "profile flash did not expire");
+
+    advance(FLASH_MS);
+    frame();
+    CHECK(!frame_all_dark(), "after the flash, the underglow colour should return");
+}
+
+static void test_profile_colours_differ(void) {
+    current_test = "each profile has its own colour";
+    struct led_rgb seen[5];
+    for (uint8_t i = 0; i < 5; i++) {
+        seen[i] = profile_colour(i);
+    }
+    for (uint8_t i = 0; i < 5; i++) {
+        for (uint8_t j = (uint8_t)(i + 1); j < 5; j++) {
+            CHECK(!all_equal(seen[i], seen[j]), "profiles %u and %u share a colour", i, j);
+        }
+    }
+}
+
+static void test_battery_bar(void) {
+    current_test = "battery level draws a bar";
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+
+    send_battery(100);
+    frame();
+    CHECK(frame_lit_count() == 5, "100%% should light all 5 LEDs, got %d", frame_lit_count());
+    CHECK(!frame_all_dark(), "100%% frame is dark");
+
+    /* One LED per 20%, rounded up, so 21% lights two. */
+    send_battery(21);
+    frame();
+    CHECK(frame_lit_count() == 2, "21%% should light 2 LEDs, got %d", frame_lit_count());
+
+    send_battery(20);
+    frame();
+    CHECK(frame_lit_count() == 1, "20%% should light 1 LED, got %d", frame_lit_count());
+
+    send_battery(1);
+    frame();
+    CHECK(frame_lit_count() == 1, "1%% should still light 1 LED, got %d", frame_lit_count());
+}
+
+static void test_battery_low_is_red(void) {
+    current_test = "low battery is red";
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+
+    send_battery(20);
+    frame();
+    CHECK(stub_last_frame[0].r > stub_last_frame[0].g, "20%% is not red");
+
+    send_battery(80);
+    frame();
+    CHECK(stub_last_frame[0].g > stub_last_frame[0].r, "80%% is not green");
+}
+
+static void test_battery_unchanged_does_not_flash(void) {
+    current_test = "unchanged battery does not flash";
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+    send_battery(70);
+    frame();
+    state.mode = STATUS_IDLE;
+
+    /* The same level again, as a periodic report, must not start a flash. */
+    send_battery(70);
+    CHECK(state.mode == STATUS_IDLE, "a repeated battery report started a flash");
+}
+
+static void test_layer_count(void) {
+    current_test = "layer shown as a count";
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+
+    /* Each layer must be a change from the one before: the driver starts on
+     * layer 0 and ignores a repeat of the layer it is already showing. */
+    const uint8_t order[] = {1, 0, 2, 3, 4};
+    for (size_t i = 0; i < sizeof(order); i++) {
+        uint8_t layer = order[i];
+        send_layer(layer);
+        frame();
+        CHECK(frame_lit_count() == layer + 1, "layer %u lit %d LEDs, expected %u", layer,
+              frame_lit_count(), layer + 1);
+        state.mode = STATUS_IDLE;
+    }
+}
+
+static void test_layer_repeat_ignored(void) {
+    current_test = "same layer again is ignored";
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+    send_layer(2);
+    frame();
+    state.mode = STATUS_IDLE;
+
+    send_layer(2);
+    CHECK(state.mode == STATUS_IDLE, "re-selecting the same layer started a flash");
+}
+
+static void test_garland_toggles(void) {
+    current_test = "garland toggles";
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+
+    zmk_status_leds_toggle_garland();
+    CHECK(state.garland, "garland did not switch on");
+    CHECK(state.mode == STATUS_GARLAND, "garland mode not selected");
+    CHECK(zmk_status_leds_garland_active(), "garland_active() disagrees");
+
+    frame();
+    CHECK(!frame_all_dark(), "garland is dark");
+
+    zmk_status_leds_toggle_garland();
+    CHECK(!state.garland, "garland did not switch off");
+    CHECK(state.mode == STATUS_IDLE, "garland off did not return to idle");
+}
+
+static void test_garland_animates(void) {
+    current_test = "garland animates";
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+    zmk_status_leds_toggle_garland();
+
+    frame();
+    struct led_rgb first[STRIP_LENGTH];
+    memcpy(first, stub_last_frame, sizeof(first));
+
+    /* The chase steps every GARLAND_STEP_MS; let it move. */
+    advance(GARLAND_STEP_MS);
+    frame();
+    bool changed = false;
+    for (size_t i = 0; i < STRIP_LENGTH; i++) {
+        if (!all_equal(first[i], stub_last_frame[i])) {
+            changed = true;
+        }
+    }
+    CHECK(changed, "the garland did not move between frames");
+
+    /* It must not sit still for a whole lap either. */
+    bool moved_again = false;
+    for (int step = 0; step < GARLAND_LAP && !moved_again; step++) {
+        struct led_rgb before[STRIP_LENGTH];
+        memcpy(before, stub_last_frame, sizeof(before));
+        advance(GARLAND_STEP_MS);
+        frame();
+        for (size_t i = 0; i < STRIP_LENGTH; i++) {
+            if (!all_equal(before[i], stub_last_frame[i])) {
+                moved_again = true;
+            }
+        }
+    }
+    CHECK(moved_again, "the garland stopped moving");
+
+    zmk_status_leds_toggle_garland();
+}
+
+static void test_garland_survives_status_flash(void) {
+    current_test = "garland survives a status flash";
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+    zmk_status_leds_toggle_garland();
+    frame();
+
+    send_profile(3);
+    CHECK(state.mode == STATUS_PROFILE, "profile flash did not interrupt the garland");
+    frame();
+
+    advance(FLASH_MS * 3);
+    frame();
+    CHECK(state.mode == STATUS_GARLAND, "the garland was dropped by a status flash");
+    CHECK(state.garland, "the garland switch was lost");
+
+    zmk_status_leds_toggle_garland();
+}
+
+static void test_frames_rearm(void) {
+    current_test = "the frame work re-arms";
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+    int before = stub_schedule_calls;
+    frame();
+    CHECK(stub_schedule_calls > before, "the frame handler did not schedule the next frame");
+    CHECK(stub_last_delay_ms == FRAME_INTERVAL_MS, "next frame delay is %lld, expected %d",
+          (long long)stub_last_delay_ms, FRAME_INTERVAL_MS);
+}
+
+static void test_hsb_to_rgb(void) {
+    current_test = "hue conversion";
+    /* Pure red, green and blue must come out as themselves. */
+    struct led_rgb red = hsb_to_rgb((struct zmk_led_hsb){.h = 0, .s = 100, .b = 100});
+    CHECK(red.r > 200 && red.g < 40 && red.b < 40, "hue 0 is not red: %u %u %u", red.r, red.g,
+          red.b);
+
+    struct led_rgb green = hsb_to_rgb((struct zmk_led_hsb){.h = 120, .s = 100, .b = 100});
+    CHECK(green.g > 200 && green.r < 40 && green.b < 40, "hue 120 is not green: %u %u %u",
+          green.r, green.g, green.b);
+
+    struct led_rgb blue = hsb_to_rgb((struct zmk_led_hsb){.h = 240, .s = 100, .b = 100});
+    CHECK(blue.b > 200 && blue.r < 40 && blue.g < 40, "hue 240 is not blue: %u %u %u", blue.r,
+          blue.g, blue.b);
+
+    struct led_rgb white = hsb_to_rgb((struct zmk_led_hsb){.h = 0, .s = 0, .b = 100});
+    CHECK(white.r > 200 && white.g > 200 && white.b > 200, "saturation 0 is not white");
+
+    struct led_rgb off = hsb_to_rgb((struct zmk_led_hsb){.h = 0, .s = 100, .b = 0});
+    CHECK(off.r == 0 && off.g == 0 && off.b == 0, "brightness 0 is not dark");
+}
+
+static void test_no_overflow_at_extremes(void) {
+    current_test = "extremes stay in range";
+    /* Hue at the top of its range must not wrap to a wrong sector. */
+    struct led_rgb almost = hsb_to_rgb((struct zmk_led_hsb){.h = 359, .s = 100, .b = 100});
+    CHECK(almost.r > 200 && almost.b < 40, "hue 359 is not red: %u %u %u", almost.r, almost.g,
+          almost.b);
+
+    /* Zero-length strips and zero levels must not produce anything. */
+    struct led_rgb dark = hsb_to_rgb((struct zmk_led_hsb){.h = 359, .s = 0, .b = 0});
+    CHECK(dark.r == 0 && dark.g == 0 && dark.b == 0, "black is not black");
+}
+
+static void test_init_fails_without_strip(void) {
+    current_test = "init without a strip";
+    stub_strip_ready = false;
+    int rc = status_leds_init();
+    CHECK(rc != 0, "init succeeded with no strip");
+    stub_strip_ready = true;
+}
+
+static void test_init_starts_frames(void) {
+    current_test = "init starts the frames";
+    stub_strip_ready = true;
+    int before = stub_schedule_calls;
+    int rc = status_leds_init();
+    CHECK(rc == 0, "init failed with a ready strip");
+    CHECK(stub_schedule_calls > before, "init did not schedule a frame");
+}
+
+static void test_colour_is_written_to_strip(void) {
+    current_test = "frames reach the strip";
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+    int before = stub_update_calls;
+    frame();
+    CHECK(stub_update_calls > before, "the frame was never sent to the strip");
+}
+
+static void test_battery_zero_reports(void) {
+    current_test = "battery at zero reports";
+    /* The driver starts life believing the level is 0, so a real 0% report
+     * must still flash: that is the one level the user must not miss. */
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+    state.battery = 0;
+    state.battery_seen = false;
+
+    send_battery(0);
+    CHECK(state.mode == STATUS_BATTERY, "a 0%% battery report did not flash");
+    frame();
+    CHECK(frame_lit_count() > 0, "0%% leaves the strip dark instead of warning");
+}
+
+static void test_garland_survives_counter_wrap(void) {
+    current_test = "garland survives the counter wrap";
+    state.mode = STATUS_GARLAND;
+    state.garland = true;
+    /* The chase counter is a uint32_t and runs for the life of the keyboard;
+     * near its wrap it must still move and never draw outside the array. */
+    state.garland_frame = 0xFFFFFFFFu - 1;
+    state.garland_last = 0;
+
+    frame();
+    struct led_rgb before[STRIP_LENGTH];
+    memcpy(before, stub_last_frame, sizeof(before));
+
+    advance(GARLAND_STEP_MS);
+    frame();
+    bool moved = false;
+    for (size_t i = 0; i < STRIP_LENGTH; i++) {
+        if (!all_equal(before[i], stub_last_frame[i])) {
+            moved = true;
+        }
+    }
+    CHECK(moved, "the garland froze or misbehaved at the counter wrap");
+    CHECK(!frame_all_dark(), "the garland went dark at the counter wrap");
+
+    zmk_status_leds_toggle_garland();
+}
+
+static void test_layer_beyond_the_strip(void) {
+    current_test = "a layer past the last LED";
+    /* ZMK's layer count is not bounded by the five status LEDs; a higher
+     * layer must light the whole strip, not run off the end of it. */
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+    state.layer = 0;
+    send_layer(9);
+    frame();
+    CHECK(frame_lit_count() == 5, "layer 9 lit %d LEDs, expected the whole strip",
+          frame_lit_count());
+
+    send_layer(5);
+    frame();
+    CHECK(frame_lit_count() == 5, "layer 5 lit %d LEDs, expected the whole strip",
+          frame_lit_count());
+}
+
+int main(void) {
+    test_idle_mirrors_underglow();
+    test_profile_flashes();
+    test_profile_flash_expires();
+    test_profile_colours_differ();
+    test_battery_bar();
+    test_battery_low_is_red();
+    test_battery_unchanged_does_not_flash();
+    test_battery_zero_reports();
+    test_layer_count();
+    test_layer_repeat_ignored();
+    test_garland_toggles();
+    test_garland_animates();
+    test_garland_survives_status_flash();
+    test_garland_survives_counter_wrap();
+    test_layer_beyond_the_strip();
+    test_frames_rearm();
+    test_hsb_to_rgb();
+    test_no_overflow_at_extremes();
+    test_init_fails_without_strip();
+    test_init_starts_frames();
+    test_colour_is_written_to_strip();
+
+    if (failures == 0) {
+        printf("all status LED tests passed\n");
+        return 0;
+    }
+    printf("%d check(s) failed\n", failures);
+    return 1;
+}

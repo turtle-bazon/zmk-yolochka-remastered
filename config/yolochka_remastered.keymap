@@ -112,7 +112,7 @@
 &bootloader     &bt BT_SEL 0  &bt BT_SEL 1  &bt BT_SEL 2  &bt BT_SEL 3  &rgb_ug RGB_ON   &rgb_ug RGB_OFF  &rgb_ug RGB_BRD  &rgb_ug RGB_BRI  &bootloader
 &sys_reset      &none         &none         &none         &bt BT_NXT    &rgb_ug RGB_EFR  &rgb_ug RGB_EFF  &rgb_ug RGB_SAD  &rgb_ug RGB_SAI  &sys_reset
 &bt BT_CLR_ALL  &bt BT_CLR    &none         &none         &bt BT_PRV    &rgb_ug RGB_SPD  &rgb_ug RGB_SPI  &rgb_ug RGB_HUD  &rgb_ug RGB_HUI  &studio_unlock
-&none           &none         &to 0         &to 0         &none         &none
+&none           &none         &to 0         &to 0         &none         &status_leds_garland
             >;
         };
     };

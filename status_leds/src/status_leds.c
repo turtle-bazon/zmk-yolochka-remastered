@@ -36,8 +36,7 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 
 #define STRIP_LEN DT_PROP(STRIP_NODE, chain_length)
 
-/* Mirrors the underglow's configured start colour, since the underglow does
- * not expose its current colour. */
+/* Shown when the underglow cannot report its colour at all. */
 #ifdef CONFIG_ZMK_RGB_UNDERGLOW_HUE_START
 #define UNDERGLOW_HUE CONFIG_ZMK_RGB_UNDERGLOW_HUE_START
 #define UNDERGLOW_SAT CONFIG_ZMK_RGB_UNDERGLOW_SAT_START
@@ -46,6 +45,14 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 #define UNDERGLOW_HUE 0
 #define UNDERGLOW_SAT 100
 #define UNDERGLOW_BRT 100
+#endif
+
+/* The underglow is capped at this brightness to keep its current draw down;
+ * five status LEDs at full white would draw more than the strip they follow. */
+#ifdef CONFIG_ZMK_RGB_UNDERGLOW_BRT_MAX
+#define UNDERGLOW_BRT_MAX CONFIG_ZMK_RGB_UNDERGLOW_BRT_MAX
+#else
+#define UNDERGLOW_BRT_MAX 100
 #endif
 
 /* Fifteen steps per second is smooth enough for a chase and cheap to run. */
@@ -140,7 +147,8 @@ static void show(void) {
 }
 
 /* The underglow colour, which is also what the LEDs idle at. The underglow
- * keeps its colour private, so this mirrors the colour it starts with. */
+ * exposes no colour getter, but calc_hue(0) returns its stored colour
+ * unchanged, so asking it for a zero-step gives the live colour. */
 static struct led_rgb underglow_colour(void) {
     bool on = false;
 
@@ -148,11 +156,22 @@ static struct led_rgb underglow_colour(void) {
         return (struct led_rgb){0};
     }
 
-    struct zmk_led_hsb hsb = {
-        .h = UNDERGLOW_HUE,
-        .s = UNDERGLOW_SAT,
-        .b = UNDERGLOW_BRT,
-    };
+    struct zmk_led_hsb hsb = zmk_rgb_underglow_calc_hue(0);
+    if (hsb.h == 0 && hsb.s == 0 && hsb.b == 0) {
+        /* No underglow to mirror: fall back to the configured start colour. */
+        hsb = (struct zmk_led_hsb){
+            .h = UNDERGLOW_HUE,
+            .s = UNDERGLOW_SAT,
+            .b = UNDERGLOW_BRT,
+        };
+    }
+
+    /* The underglow is capped to keep its current draw down, and the status
+     * LEDs follow it there: five at full white would draw more than the
+     * thirty-six they mirror. */
+    if (hsb.b > UNDERGLOW_BRT_MAX) {
+        hsb.b = UNDERGLOW_BRT_MAX;
+    }
 
     return hsb_to_rgb(hsb);
 }

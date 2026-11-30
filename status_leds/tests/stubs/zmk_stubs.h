@@ -160,7 +160,9 @@ struct zmk_led_hsb {
 };
 
 extern bool stub_underglow_on;
+extern struct zmk_led_hsb stub_underglow_colour;
 
 int zmk_rgb_underglow_get_state(bool *state);
+struct zmk_led_hsb zmk_rgb_underglow_calc_hue(int direction);
 uint8_t zmk_battery_state_of_charge(void);
 int zmk_ble_active_profile_index(void);

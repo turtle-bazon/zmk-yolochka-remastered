@@ -8,6 +8,7 @@ out=${TMPDIR:-/tmp}/test_status_leds
 
 cc -std=c11 -Wall -Wextra -Werror -Wno-unused-parameter \
     -I "$here/stubs" -I "$here/../include" \
+    -DCONFIG_ZMK_RGB_UNDERGLOW_BRT_MAX=50 \
     -o "$out" "$here/test_status_leds.c"
 
 "$out"

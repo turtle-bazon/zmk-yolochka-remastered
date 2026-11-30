@@ -23,6 +23,7 @@ struct led_rgb stub_last_frame[STRIP_LENGTH];
 int stub_update_calls = 0;
 bool stub_strip_ready = true;
 bool stub_underglow_on = true;
+struct zmk_led_hsb stub_underglow_colour = {.h = 0, .s = 100, .b = 100};
 int stub_schedule_calls = 0;
 int64_t stub_last_delay_ms = 0;
 
@@ -55,6 +56,12 @@ int device_is_ready(const struct device *dev) { return stub_strip_ready ? 1 : 0;
 int zmk_rgb_underglow_get_state(bool *state) {
     *state = stub_underglow_on;
     return 0;
+}
+
+struct zmk_led_hsb zmk_rgb_underglow_calc_hue(int direction) {
+    struct zmk_led_hsb colour = stub_underglow_colour;
+    colour.h += direction;
+    return colour;
 }
 
 uint8_t zmk_battery_state_of_charge(void) { return 50; }
@@ -165,6 +172,96 @@ static void test_idle_mirrors_underglow(void) {
     frame();
     CHECK(frame_all_dark(), "underglow off, but the LEDs are lit");
     stub_underglow_on = true;
+}
+
+static void test_idle_follows_live_colour(void) {
+    current_test = "idle follows the live underglow colour";
+    /* The flash parity in other tests depends on the absolute fake clock, so
+     * give it back unchanged. */
+    int64_t clock_before = fake_now;
+    stub_underglow_on = true;
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+
+    /* Red underglow: the status LEDs must be red too. */
+    stub_underglow_colour = (struct zmk_led_hsb){.h = 0, .s = 100, .b = 100};
+    frame();
+    struct led_rgb red = pixels[0];
+    CHECK(red.r > 60, "red underglow did not make the LEDs red");
+    CHECK(red.r > red.g && red.r > red.b, "red underglow did not dominate red");
+
+    /* Green: they must follow the change, not keep the start colour. */
+    stub_underglow_colour = (struct zmk_led_hsb){.h = 120, .s = 100, .b = 100};
+    frame();
+    struct led_rgb green = pixels[0];
+    CHECK(green.g > 60, "green underglow did not make the LEDs green");
+    CHECK(green.g > green.r && green.g > green.b, "green underglow did not dominate green");
+
+    /* Blue. */
+    stub_underglow_colour = (struct zmk_led_hsb){.h = 240, .s = 100, .b = 100};
+    frame();
+    CHECK(pixels[0].b > pixels[0].r && pixels[0].b > pixels[0].g,
+          "blue underglow did not dominate blue");
+
+    /* Saturation 0 is white whatever the hue. */
+    stub_underglow_colour = (struct zmk_led_hsb){.h = 200, .s = 0, .b = 100};
+    frame();
+    CHECK(pixels[0].r == pixels[0].g && pixels[0].g == pixels[0].b,
+          "saturation 0 did not give a neutral colour");
+
+    stub_underglow_colour = (struct zmk_led_hsb){.h = 0, .s = 0, .b = 0};
+    fake_now = clock_before;
+}
+
+static void test_idle_brightness_capped(void) {
+    current_test = "idle brightness is capped to the underglow maximum";
+    int64_t clock_before = fake_now;
+    stub_underglow_on = true;
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+
+    /* Full white is the worst case: five LEDs of it outdraw the strip. */
+    stub_underglow_colour = (struct zmk_led_hsb){.h = 0, .s = 0, .b = 100};
+    frame();
+    CHECK(pixels[0].r <= UNDERGLOW_BRT_MAX * 255 / 100 + 1,
+          "a capped channel came out above the cap");
+    CHECK(pixels[0].r > 0, "a capped channel was scaled away to nothing");
+
+    stub_underglow_colour = (struct zmk_led_hsb){.h = 0, .s = 0, .b = 0};
+    fake_now = clock_before;
+}
+
+static void test_live_colour_extremes(void) {
+    current_test = "live colour extremes stay in range";
+    int64_t clock_before = fake_now;
+    stub_underglow_on = true;
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+
+    /* ZMK wraps hue at 360 rather than 359, so 360 must be red, not black. */
+    stub_underglow_colour = (struct zmk_led_hsb){.h = 360, .s = 100, .b = 100};
+    frame();
+    CHECK(pixels[0].r > pixels[0].g && pixels[0].r > pixels[0].b,
+          "hue 360 was not the same red as hue 0");
+
+    /* Every hue around the circle, at full brightness, must stay lit. */
+    for (int hue = 0; hue <= 360; hue += 30) {
+        stub_underglow_colour = (struct zmk_led_hsb){.h = hue, .s = 100, .b = 100};
+        frame();
+        CHECK(pixels[0].r || pixels[0].g || pixels[0].b, "a hue came out black");
+    }
+
+    /* Saturation 0 is white, brightness 0 is black. */
+    stub_underglow_colour = (struct zmk_led_hsb){.h = 0, .s = 0, .b = 100};
+    frame();
+    CHECK(pixels[0].r == 0xFF || pixels[0].r > 0x60, "saturation 0 was not bright white");
+
+    stub_underglow_colour = (struct zmk_led_hsb){.h = 0, .s = 100, .b = 0};
+    frame();
+    CHECK(frame_all_dark(), "brightness 0 was not dark");
+
+    stub_underglow_colour = (struct zmk_led_hsb){.h = 0, .s = 0, .b = 0};
+    fake_now = clock_before;
 }
 
 static void test_profile_flashes(void) {
@@ -664,6 +761,9 @@ static void test_scale_with_empty_and_full_input(void) {
 
 int main(void) {
     test_idle_mirrors_underglow();
+    test_idle_follows_live_colour();
+    test_idle_brightness_capped();
+    test_live_colour_extremes();
     test_profile_flashes();
     test_profile_flash_expires();
     test_profile_colours_differ();

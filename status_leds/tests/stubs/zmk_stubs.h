@@ -39,6 +39,16 @@
 #define CONFIG_ZMK_LOG_LEVEL 0
 #endif
 
+/* The garland behaviour is compiled on the host too: a devicetree macro that
+ * the host build has no devicetree for, so it is taken as present. */
+#ifndef DT_HAS_COMPAT_STATUS_OKAY
+#define DT_HAS_COMPAT_STATUS_OKAY(compat) 1
+#endif
+
+#ifndef DT_INST_FOREACH_STATUS_OKAY
+#define DT_INST_FOREACH_STATUS_OKAY(fn) fn(0)
+#endif
+
 /* --- devicetree --------------------------------------------------------- */
 
 #define STRIP_LENGTH 5

@@ -6,6 +6,8 @@
 
 #pragma once
 
+#include <stdbool.h>
+
 /* Switches the status LED group between its status display and the garland
  * animation. Returns 0 on success. */
 int zmk_status_leds_toggle_garland(void);

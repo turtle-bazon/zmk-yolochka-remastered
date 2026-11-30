@@ -89,7 +89,12 @@ static struct led_rgb pixels[STRIP_LEN];
 
 static void schedule_next_frame(void);
 
+/* Percentages above 100 come from the underglow's own steps, and silently
+ * wrapping them would dim the LEDs instead of holding the brightest value. */
 static uint8_t scale(uint8_t value, uint8_t percent) {
+    if (percent > 100) {
+        percent = 100;
+    }
     return (uint8_t)((uint16_t)value * percent / 100);
 }
 

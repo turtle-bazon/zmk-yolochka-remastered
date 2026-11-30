@@ -14,6 +14,7 @@
 /* --- the real driver, compiled into this test --------------------------- */
 
 #include "../../src/status_leds.c"
+#include "../../src/behavior_status_leds_garland.c"
 
 /* --- stubs -------------------------------------------------------------- */
 
@@ -495,6 +496,172 @@ static void test_layer_beyond_the_strip(void) {
           frame_lit_count());
 }
 
+static void test_percent_above_100_holds(void) {
+    current_test = "a percent above 100 holds";
+    /* The underglow steps its own brightness past 100 and the driver scales
+     * with that, so wrapping it would dim the LEDs instead of holding full. */
+    CHECK(scale(255, 200) == 255, "200%% gave %u, expected full brightness", scale(255, 200));
+    CHECK(scale(255, 255) == 255, "255%% gave %u, expected full brightness", scale(255, 255));
+    CHECK(scale(100, 150) == 100, "150%% gave %u, expected 100", scale(100, 150));
+    CHECK(scale(255, 100) == 255, "100%% gave %u, expected 255", scale(255, 100));
+    CHECK(scale(255, 0) == 0, "0%% gave %u, expected 0", scale(255, 0));
+    CHECK(scale(255, 50) == 127, "50%% gave %u, expected 127", scale(255, 50));
+}
+
+static void test_scale_never_overflows_a_channel(void) {
+    current_test = "scaled channels never wrap";
+    /* A percent over 100 used to wrap in the cast back to a byte, so a
+     * colour scaled by more than full brightness came out darker than at
+     * full. Every value must hold its own brightness instead. */
+    const uint8_t percents[] = {0, 1, 50, 99, 100, 101, 150, 200, 254, 255};
+    for (size_t p = 0; p < sizeof(percents); p++) {
+        uint8_t r = scale(255, percents[p]);
+        uint8_t g = scale(180, percents[p]);
+        uint8_t b = scale(7, percents[p]);
+        if (percents[p] >= 100) {
+            CHECK(r == 255 && g == 180 && b == 7, "percent %u changed the colour to %u/%u/%u",
+                  percents[p], r, g, b);
+        } else {
+            CHECK(r == (uint8_t)(255u * percents[p] / 100), "percent %u scaled red to %u",
+                  percents[p], r);
+        }
+    }
+}
+
+static void test_garland_uses_every_led(void) {
+    current_test = "the garland visits every LED";
+    /* Two up and three down: the chase must not skip the last LED or run
+     * past the end of the strip. */
+    state.mode = STATUS_GARLAND;
+    state.garland = true;
+    state.garland_frame = 0;
+    state.garland_last = 0;
+
+    bool seen[STRIP_LEN] = {false};
+    for (int step = 0; step < GARLAND_LAP; step++) {
+        frame();
+        for (size_t i = 0; i < STRIP_LEN; i++) {
+            if (pixels[i].r || pixels[i].g || pixels[i].b) {
+                seen[i] = true;
+            }
+        }
+        advance(GARLAND_STEP_MS);
+    }
+    for (size_t i = 0; i < STRIP_LEN; i++) {
+        CHECK(seen[i], "LED %zu never lit during a lap", i);
+    }
+    zmk_status_leds_toggle_garland();
+}
+
+static void test_garland_render_is_warm(void) {
+    current_test = "the garland is warm-coloured";
+    /* A garland of fairy lights is warm white: every lit LED must have more
+     * red than blue. */
+    state.mode = STATUS_GARLAND;
+    state.garland = true;
+    state.garland_frame = 0;
+    state.garland_last = 0;
+    frame();
+    for (size_t i = 0; i < STRIP_LEN; i++) {
+        CHECK(pixels[i].r >= pixels[i].b, "LED %zu is not warm: r=%u b=%u", i, pixels[i].r,
+              pixels[i].b);
+    }
+    zmk_status_leds_toggle_garland();
+}
+
+static void test_profile_index_out_of_range(void) {
+    current_test = "a profile the firmware never uses still colours";
+    /* ZMK has five profiles today, but the index comes from an event and the
+     * driver must not run off the end of its colour table if it grows. */
+    const uint8_t unusual[] = {5, 6, 99, 254, 255};
+    for (size_t i = 0; i < sizeof(unusual); i++) {
+        struct led_rgb c = profile_colour(unusual[i]);
+        CHECK(c.r || c.g || c.b, "profile %u has no colour", unusual[i]);
+    }
+    /* And a flash with such an index must still be a flash, not a blank. */
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+    send_profile(255);
+    frame();
+    CHECK(!frame_all_dark(), "an unusual profile index left the strip dark");
+}
+
+static void test_strip_length_matches_the_hardware(void) {
+    current_test = "the strip length is five";
+    /* Two LEDs up, three down. */
+    CHECK(STRIP_LEN == 5, "STRIP_LEN is %d, expected 5", STRIP_LEN);
+}
+
+static void test_garland_key_toggles(void) {
+    current_test = "the garland key toggles";
+    struct zmk_behavior_binding binding = {.behavior_dev = "status_leds_garland"};
+    struct zmk_behavior_binding_event event = {.position = 0, .layer = 5, .pressed = true};
+
+    bool before = zmk_status_leds_garland_active();
+    int result = garland_driver_api.binding_pressed(&binding, event);
+    CHECK(result == ZMK_BEHAVIOR_OPAQUE, "pressing returned %d, expected opaque", result);
+    CHECK(zmk_status_leds_garland_active() != before, "the key did not toggle the garland");
+
+    result = garland_driver_api.binding_pressed(&binding, event);
+    CHECK(result == ZMK_BEHAVIOR_OPAQUE, "a second press returned %d", result);
+    CHECK(zmk_status_leds_garland_active() == before, "a second press did not toggle back");
+}
+
+static void test_garland_key_release_is_quiet(void) {
+    current_test = "releasing the garland key changes nothing";
+    struct zmk_behavior_binding binding = {.behavior_dev = "status_leds_garland"};
+    struct zmk_behavior_binding_event event = {.position = 0, .layer = 5, .pressed = false};
+
+    bool before = zmk_status_leds_garland_active();
+    int result = garland_driver_api.binding_released(&binding, event);
+    CHECK(result == ZMK_BEHAVIOR_OPAQUE, "releasing returned %d, expected opaque", result);
+    CHECK(zmk_status_leds_garland_active() == before, "releasing toggled the garland");
+}
+
+static void test_garland_key_animates_the_strip(void) {
+    current_test = "the garland key makes the strip move";
+    struct zmk_behavior_binding binding = {.behavior_dev = "status_leds_garland"};
+    struct zmk_behavior_binding_event event = {.position = 0, .layer = 5, .pressed = true};
+
+    if (zmk_status_leds_garland_active()) {
+        zmk_status_leds_toggle_garland();
+    }
+    state.mode = STATUS_IDLE;
+    state.garland_last = 0;
+    state.garland_frame = 0;
+
+    garland_driver_api.binding_pressed(&binding, event);
+    frame();
+    struct led_rgb first[STRIP_LEN];
+    for (size_t i = 0; i < STRIP_LEN; i++) {
+        first[i] = pixels[i];
+    }
+
+    advance(GARLAND_STEP_MS);
+    frame();
+    bool moved = false;
+    for (size_t i = 0; i < STRIP_LEN; i++) {
+        if (memcmp(&first[i], &pixels[i], sizeof(first[i])) != 0) {
+            moved = true;
+        }
+    }
+    CHECK(moved, "the strip is still after a garland step");
+    CHECK(zmk_status_leds_garland_active(), "the garland stopped on its own");
+
+    zmk_status_leds_toggle_garland();
+}
+
+static void test_scale_with_empty_and_full_input(void) {
+    current_test = "scale handles an empty and a full colour";
+    /* A colour that is entirely off must stay off, and a full one must not
+     * gain a channel from rounding. */
+    CHECK(scale(0, 100) == 0, "black at 100%% became %u", scale(0, 100));
+    CHECK(scale(0, 255) == 0, "black at 255%% became %u", scale(0, 255));
+    CHECK(scale(255, 1) == 2, "255 at 1%% became %u, expected 2", scale(255, 1));
+    CHECK(scale(1, 1) == 0, "1 at 1%% became %u, expected 0", scale(1, 1));
+    CHECK(scale(3, 50) == 1, "3 at 50%% became %u, expected 1", scale(3, 50));
+}
+
 int main(void) {
     test_idle_mirrors_underglow();
     test_profile_flashes();
@@ -517,6 +684,16 @@ int main(void) {
     test_init_fails_without_strip();
     test_init_starts_frames();
     test_colour_is_written_to_strip();
+    test_percent_above_100_holds();
+    test_scale_never_overflows_a_channel();
+    test_scale_with_empty_and_full_input();
+    test_profile_index_out_of_range();
+    test_strip_length_matches_the_hardware();
+    test_garland_uses_every_led();
+    test_garland_render_is_warm();
+    test_garland_key_toggles();
+    test_garland_key_release_is_quiet();
+    test_garland_key_animates_the_strip();
 
     if (failures == 0) {
         printf("all status LED tests passed\n");

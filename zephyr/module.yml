@@ -1,5 +1,6 @@
 build:
   settings:
     board_root: .
+    dts_root: status_leds
   cmake: .
   kconfig: Kconfig

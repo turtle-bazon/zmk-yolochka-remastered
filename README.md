@@ -58,7 +58,7 @@ Selecting blinks twice, `&bt_clear` twice, `&bt_clear_all` four times all five. 
 | 20–39% | 2 | orange |
 | 0–19% | 1 | red |
 
-Shown on a 5% crossing, or on demand with `&batt_status`. Below 20% blinks once per 10 min; below 10% double-blinks once per min.
+On demand with `&batt_status` only — a report never lights the strip: the level comes from voltage, which sags with the radio and the LEDs, so periodic reports used to wobble across 5% boundaries and flash the strip at random. Below 20% blinks once per 10 min; below 10% double-blinks once per min.
 
 **Garland** — the palette shifted one LED along the group every `GARLAND_STEP_MS`, all five lit. Toggled with `&status_leds_garland`.
 

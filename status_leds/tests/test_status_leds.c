@@ -385,6 +385,7 @@ static void test_battery_bar(void) {
     state.garland = false;
 
     send_battery(100);
+    zmk_status_leds_show_battery();
     frame();
     CHECK(frame_lit_count() == 5, "100%% should light all 5 LEDs, got %d", frame_lit_count());
     CHECK(!frame_all_dark(), "100%% frame is dark");
@@ -393,19 +394,23 @@ static void test_battery_bar(void) {
      * and below 20 a single LED. Each boundary belongs to the band above it,
      * so 20% lights two. */
     send_battery(21);
+    zmk_status_leds_show_battery();
     frame();
     CHECK(frame_lit_count() == 2, "21%% should light 2 LEDs, got %d", frame_lit_count());
 
     send_battery(20);
+    zmk_status_leds_show_battery();
     frame();
     CHECK(frame_lit_count() == 2, "20%% is the bottom of the two-LED band, got %d",
           frame_lit_count());
 
     send_battery(19);
+    zmk_status_leds_show_battery();
     frame();
     CHECK(frame_lit_count() == 1, "19%% should light 1 LED, got %d", frame_lit_count());
 
     send_battery(1);
+    zmk_status_leds_show_battery();
     frame();
     CHECK(frame_lit_count() == 1, "1%% should still light 1 LED, got %d", frame_lit_count());
 }
@@ -416,10 +421,12 @@ static void test_battery_low_is_red(void) {
     state.garland = false;
 
     send_battery(20);
+    zmk_status_leds_show_battery();
     frame();
     CHECK(stub_last_frame[0].r > stub_last_frame[0].g, "20%% is not red");
 
     send_battery(80);
+    zmk_status_leds_show_battery();
     frame();
     CHECK(stub_last_frame[0].g > stub_last_frame[0].r, "80%% is not green");
 }
@@ -662,8 +669,9 @@ static void test_battery_flash_keeps_held_layer(void) {
     CHECK(!all_equal(stub_last_frame[2], (struct led_rgb){0}), "layer 2 was not drawn first");
 
     send_battery(50);
+    zmk_status_leds_show_battery(); // on demand; reports no longer flash
     frame();
-    CHECK(state.mode == STATUS_BATTERY, "the battery report did not flash");
+    CHECK(state.mode == STATUS_BATTERY, "the battery key did not flash");
     CHECK(!frame_all_dark(), "the battery bar was dark");
 
     fake_now += BATTERY_FLASH_MS + 1;
@@ -843,17 +851,24 @@ static void test_colour_is_written_to_strip(void) {
 
 static void test_battery_zero_reports(void) {
     current_test = "battery at zero reports";
-    /* The driver starts life believing the level is 0, so a real 0% report
-     * must still flash: that is the one level the user must not miss. */
+    /* No report may light the strip, not even 0%: the bar is on demand only.
+     * What 0% must still do is reach the warning, so the level is recorded
+     * for the low-battery blink to act on. The key covering 0% itself is
+     * test_batt_status_zero_and_full. */
+    int64_t saved_now = fake_now;
     state.mode = STATUS_IDLE;
     state.garland = false;
-    state.battery = 0;
+    state.battery = 80;
     state.battery_seen = false;
+    fake_now = 10000; // quiet for both warning windows
 
     send_battery(0);
-    CHECK(state.mode == STATUS_BATTERY, "a 0%% battery report did not flash");
     frame();
-    CHECK(frame_lit_count() > 0, "0%% leaves the strip dark instead of warning");
+    CHECK(state.mode == STATUS_IDLE, "a 0%% battery report started a display");
+    CHECK(frame_all_dark(), "a 0%% battery report lit the strip");
+    CHECK(state.battery_seen && state.battery == 0, "the 0%% level was not recorded");
+
+    fake_now = saved_now;
 }
 
 static void test_garland_survives_counter_wrap(void) {
@@ -1712,36 +1727,79 @@ static void test_battery_changed_does_not_flash(void) {
     CHECK(state.mode == STATUS_IDLE, "a change inside one step started a flash");
 }
 
-static void test_battery_step_boundary_flashes(void) {
-    current_test = "crossing a five percent boundary shows the level";
-    state.mode = STATUS_IDLE;
-    state.garland = false;
-    send_battery(74);
-    frame();
-    state.mode = STATUS_IDLE;
+/* The glow owns the strip while the control layer is held: a battery report
+ * must not take it, and the key must still be able to. */
+static void test_battery_report_leaves_glow_alone(void) {
+    current_test = "a battery report leaves the glow alone";
+    int64_t saved_now = fake_now;
 
-    send_battery(75);
-    CHECK(state.mode == STATUS_BATTERY, "crossing up a boundary did not show the level");
     state.mode = STATUS_IDLE;
+    state.mode_until = 0;
+    state.garland = false;
+    state.glow_started = false;
+    state.battery_seen = false;
+    stub_layer_mask = 1u << 5; // the control layer is held
+    fake_now = 9600;           // inside the glow's lit half-second
+
+    send_layer_state(CONTROL_LAYER, true);
+    frame();
+    CHECK(state.mode == STATUS_GLOW, "the glow did not start");
+
     send_battery(74);
-    CHECK(state.mode == STATUS_BATTERY, "crossing down a boundary did not show the level");
+    send_battery(75); // a report that crosses a 5% boundary
+    frame();
+    CHECK(state.mode == STATUS_GLOW, "a battery report took the strip from the glow");
+    CHECK(pixels[0].r == pixels[1].r && pixels[0].g == pixels[1].g,
+          "the glow was disturbed by a battery report");
+
+    zmk_status_leds_show_battery();
+    frame();
+    CHECK(state.mode == STATUS_BATTERY, "the battery key did not interrupt the glow");
+
+    send_layer_state(CONTROL_LAYER, false);
+    stub_layer_mask = 0;
+    state.glow_started = false;
+    state.mode = STATUS_IDLE;
+    state.mode_until = 0;
+    fake_now = saved_now;
 }
 
-static void test_battery_step_crosses_a_band(void) {
-    current_test = "the step is a fixed level, not a distance from the last report";
+/* The level is read from voltage, which sags with the radio and the LEDs, so
+ * every periodic report can wobble across a 5% boundary — the strip used to
+ * flash at random. No report may light it: the bar is on demand only. */
+static void test_battery_reports_never_flash(void) {
+    current_test = "battery reports never flash on their own";
+    int64_t saved_now = fake_now;
+
     state.mode = STATUS_IDLE;
+    state.mode_until = 0;
     state.garland = false;
-    send_battery(99);
+    state.glow_started = false;
+    state.battery_seen = false;
+    state.battery = 80;
+    stub_layer_mask = 0;
+    fake_now = 9600; // quiet for both warning windows, lit for the blink
+
+    static const uint8_t levels[] = {80, 74, 75, 99, 95, 94, 61, 60, 21, 20, 100};
+    for (size_t i = 0; i < sizeof(levels); i++) {
+        send_battery(levels[i]);
+        frame();
+        CHECK(state.mode == STATUS_IDLE, "report %d started a display, mode %d",
+              levels[i], state.mode);
+        CHECK(frame_all_dark(), "report %d lit the strip", levels[i]);
+    }
+    CHECK(state.battery_seen && state.battery == 100, "the level was not recorded");
+
+    /* The key still shows it: the bar itself is unchanged, only its trigger. */
+    zmk_status_leds_show_battery();
     frame();
+    CHECK(state.mode == STATUS_BATTERY, "the battery key did not start the display");
+    CHECK(frame_lit_count() == 5, "100%% did not light all 5 LEDs, got %d",
+          frame_lit_count());
+
     state.mode = STATUS_IDLE;
-
-    /* Four points down but still inside the same step, so nothing shows. */
-    send_battery(95);
-    CHECK(state.mode == STATUS_IDLE, "a four point drop inside one step started a flash");
-
-    /* One point further crosses the 95 boundary, so it shows. */
-    send_battery(94);
-    CHECK(state.mode == STATUS_BATTERY, "crossing the boundary did not show the level");
+    state.mode_until = 0;
+    fake_now = saved_now;
 }
 
 static void test_low_battery_blinks_every_ten_minutes(void) {
@@ -1749,7 +1807,6 @@ static void test_low_battery_blinks_every_ten_minutes(void) {
     state.mode = STATUS_IDLE;
     state.garland = false;
     send_battery(15);
-    CHECK(state.mode == STATUS_BATTERY, "a battery report did not show the level");
 
     /* Outside the blink window the strip is not forced to a single red LED. */
     fake_now = 10000;
@@ -2666,12 +2723,10 @@ static void test_batt_status_shows_the_level(void) {
     frame();
     CHECK(state.mode == STATUS_IDLE, "the battery display never went back to idle");
 }
-/* A battery report that arrives while the garland is playing must still be
- * shown: the garland is the decoration the user asked for, but the status is
- * the information they need, so it takes the strip for the length of the
- * flash and the garland picks up again afterwards. */
+/* A battery report must leave the garland alone: reports are silent now, so
+ * only the key may take the strip — and it must hand the garland back. */
 static void test_battery_event_during_garland(void) {
-    current_test = "a battery report shows during the garland";
+    current_test = "a battery report leaves the garland alone";
     int64_t saved_now = fake_now;
 
     state.mode = STATUS_IDLE;
@@ -2682,15 +2737,20 @@ static void test_battery_event_during_garland(void) {
     CHECK(state.mode == STATUS_GARLAND, "the garland did not start");
 
     send_battery(80);
-    CHECK(state.mode == STATUS_BATTERY, "a battery report did not interrupt the garland");
     frame();
+    CHECK(state.mode == STATUS_GARLAND, "a battery report took the strip from the garland");
+
+    /* The key still takes it, and the garland comes back afterwards. */
+    zmk_status_leds_show_battery();
+    frame();
+    CHECK(state.mode == STATUS_BATTERY, "the battery key did not interrupt the garland");
     CHECK(!frame_all_dark(), "the battery display was blank over the garland");
     CHECK(pixels[0].g > pixels[0].r, "80 percent was not shown green over the garland");
 
     advance(BATTERY_FLASH_MS + FRAME_INTERVAL_MS);
     frame();
-    CHECK(state.mode == STATUS_GARLAND, "the garland did not resume after the battery report");
-    CHECK(state.garland, "the garland switch was lost by the battery report");
+    CHECK(state.mode == STATUS_GARLAND, "the garland did not resume after the battery display");
+    CHECK(state.garland, "the garland switch was lost by the battery display");
 
     /* Leave the strip idle and the clock where they were, for the cases that
      * follow. */
@@ -2704,12 +2764,10 @@ static void test_critical_battery_double_blinks(void) {
     current_test = "a critical battery double blinks once a minute";
     state.mode = STATUS_IDLE;
     state.garland = false;
-    /* Pin the clock first: start_mode() arms the battery bar from whatever
-     * time it is called at, and an inherited clock would leave the bar
-     * covering the blink window this test samples. */
     fake_now = 0;
     send_battery(6);
-    CHECK(state.mode == STATUS_BATTERY, "a battery report did not show the level");
+    /* The samples below are all in the blink windows of a battery this low.
+     * The first one must have something to light: the warning itself. */
 
     /* First flash of the pair. */
     fake_now = CRITICAL_BATTERY_BLINK_PERIOD_MS + 100;
@@ -2748,6 +2806,8 @@ int main(void) {
     test_battery_bar();
     test_battery_low_is_red();
     test_battery_unchanged_does_not_flash();
+    test_battery_reports_never_flash();
+    test_battery_report_leaves_glow_alone();
     test_battery_event_during_garland();
     test_battery_zero_reports();
     test_layer_count();
@@ -2841,8 +2901,6 @@ int main(void) {
     test_low_battery_blinks_every_ten_minutes();
     test_critical_battery_double_blinks();
     test_battery_changed_does_not_flash();
-    test_battery_step_boundary_flashes();
-    test_battery_step_crosses_a_band();
     test_low_battery_blinks_during_garland();
     test_batt_status_returns_to_garland();
     test_batt_status_at_extremes();

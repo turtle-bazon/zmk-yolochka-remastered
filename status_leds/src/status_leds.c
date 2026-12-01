@@ -74,10 +74,6 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 #define FLASH_MS 600
 #define BATTERY_FLASH_MS 1500
 
-/* The battery is a slow indicator, so a report is only worth showing once the
- * level has moved a whole step; otherwise every periodic report would flash. */
-#define BATTERY_STEP_PERCENT 5
-
 /* Below 20% one red LED blinks once every ten minutes: rare enough to ignore,
  * timed so it is not missed. Below 10% it blinks twice a minute instead,
  * because that is the level at which the keyboard is about to die. */
@@ -664,16 +660,13 @@ static int status_led_listener(const zmk_event_t *eh) {
 
     const struct zmk_battery_state_changed *battery = as_zmk_battery_state_changed(eh);
     if (battery != NULL) {
-        /* Report when the level crosses a 5% step, not on every periodic
-         * sample: ZMK reports about once a minute, which would be a flash a
-         * minute for a level that has not moved. A first report always counts,
-         * even at 0%, because that is the level that matters. */
-        if (!state.battery_seen || battery->state_of_charge / BATTERY_STEP_PERCENT !=
-                                      state.battery / BATTERY_STEP_PERCENT) {
-            state.battery = battery->state_of_charge;
-            state.battery_seen = true;
-            start_mode(STATUS_BATTERY, BATTERY_FLASH_MS);
-        }
+        /* No automatic flash: the level comes from a voltage reading that
+         * sags with the radio and the LEDs, so a periodic report wobbles
+         * across a 5% boundary and the strip flashed at random. The level is
+         * still recorded because the low-battery warning reads it; the bar
+         * itself is on demand (zmk_status_leds_show_battery). */
+        state.battery = battery->state_of_charge;
+        state.battery_seen = true;
         return ZMK_EV_EVENT_BUBBLE;
     }
 

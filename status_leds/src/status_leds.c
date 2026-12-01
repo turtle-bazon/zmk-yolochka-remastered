@@ -235,16 +235,18 @@ static void render_layer(void) {
  * green + blue and only the green and blue survive the case - the same collapse
  * as orange and purple.
  *
- * So hue is exhausted and the fifth step is the same cyan at a third of the
- * brightness. Brightness is the one axis the case leaves intact, so the dim
- * cyan is a colour the eye separates at a glance while the five-step cycle and
- * its half-second shift stay as they are. */
+ * The fifth step is mint: green with half the blue. It is a real hue rather
+ * than cyan repeated dimmer, and between them the case keeps green and blue,
+ * so both channels survive. It sits between green and cyan by construction,
+ * which is the cost of asking for a fifth colour out of a case that only lets
+ * two channels through - the difference from cyan is a halved blue channel,
+ * smaller than the three-to-one brightness step a dim cyan gave. */
 static const struct led_rgb garland_palette[GARLAND_COLOURS] = {
     {.r = 0xFF, .g = 0x00, .b = 0x00}, /* red - dimmed by the case, still its own colour */
     {.r = 0x00, .g = 0xFF, .b = 0x00}, /* green */
     {.r = 0x00, .g = 0x00, .b = 0xFF}, /* blue */
     {.r = 0x00, .g = 0xFF, .b = 0xFF}, /* cyan - the case's own passband */
-    {.r = 0x00, .g = 0x55, .b = 0x55}, /* dim cyan - same hue, a third the brightness */
+    {.r = 0x00, .g = 0xFF, .b = 0x80}, /* mint - green carrying half the blue of cyan */
 };
 
 /* A palette colour at the garland's own brightness, so the group is festive

@@ -248,35 +248,36 @@ static bool profile_blink_on(int64_t now, int64_t blinks) {
     return (now % period) < PROFILE_BLINK_MS && (now / period) < blinks;
 }
 
-/* Battery level as a bar: one LED per 20%, red when it is getting low. Even
- * an empty battery keeps one red LED lit, since a dark strip looks like no
- * status at all. */
-/* How many of the five LEDs the battery level fills: five at 80-100%, four at
- * 60-80%, three at 40-60%, two at 20-40%, and one below that. */
-static uint8_t battery_leds_lit(uint8_t percent) {
+/* Battery level as a bar of which LEDs are lit, not how many: all five at
+ * 80-100%, LEDs 2-5 at 60-80%, LEDs 1, 2 and 5 at 40-60%, LEDs 3 and 4 at
+ * 20-40%, and LED 1 below that — an empty battery keeps one red LED lit,
+ * since a dark strip looks like no status at all. Each boundary belongs to
+ * the band above it, so 20% lights LEDs 3 and 4. */
+static uint8_t battery_led_mask(uint8_t percent) {
     if (percent >= 80) {
-        return 5;
+        return 0x1F; /* 1, 2, 3, 4, 5 */
     }
     if (percent >= 60) {
-        return 4;
+        return 0x1E; /* 2, 3, 4, 5 */
     }
     if (percent >= 40) {
-        return 3;
+        return 0x13; /* 1, 2, 5 */
     }
     if (percent >= 20) {
-        return 2;
+        return 0x0C; /* 3, 4 */
     }
-    return 1;
+    return 0x01; /* 1 */
 }
 
 static void render_battery(void) {
-    uint8_t lit = battery_leds_lit(state.battery);
+    uint8_t mask = battery_led_mask(state.battery);
 
     const struct led_rgb green = {.r = 0x00, .g = 0x40, .b = 0x00};
     const struct led_rgb orange = {.r = 0x40, .g = scale(0x40, 50), .b = 0x00};
     const struct led_rgb red = {.r = 0x40, .g = 0x00, .b = 0x00};
 
-    /* Green from 60% up, orange in the middle, red at the bottom. */
+    /* Green from 60% up, orange in the middle, red at the bottom — the
+     * colour thresholds sit on the band boundaries. */
     struct led_rgb colour;
     if (state.battery < 20) {
         colour = red;
@@ -287,8 +288,10 @@ static void render_battery(void) {
     }
 
     fill((struct led_rgb){0});
-    for (size_t i = 0; i < lit && i < STRIP_LEN; i++) {
-        pixels[i] = colour;
+    for (size_t i = 0; i < STRIP_LEN; i++) {
+        if (mask & (1U << i)) {
+            pixels[i] = colour;
+        }
     }
 }
 
@@ -541,10 +544,9 @@ static void render(int64_t now) {
     /* A dying battery is worth interrupting the glow or the garland for, but
      * not a status display the user just asked for. Below 20% one red LED
      * blinks; below 10% it blinks twice as an answer that this is urgent. */
-    enum status_mode base = base_mode();
-    if ((base == STATUS_GARLAND || base == STATUS_GLOW || base == STATUS_IDLE ||
-         base == STATUS_LAYER) &&
-        state.battery_seen && state.battery < LOW_BATTERY_PERCENT) {
+    bool base_showing = state.mode == STATUS_GARLAND || state.mode == STATUS_GLOW ||
+                        state.mode == STATUS_IDLE || state.mode == STATUS_LAYER;
+    if (base_showing && state.battery_seen && state.battery < LOW_BATTERY_PERCENT) {
         bool critical = state.battery < CRITICAL_BATTERY_PERCENT;
         int64_t period = critical ? CRITICAL_BATTERY_BLINK_PERIOD_MS : LOW_BATTERY_BLINK_PERIOD_MS;
         int64_t span = critical ? (2 * CRITICAL_BATTERY_BLINK_MS + CRITICAL_BATTERY_BLINK_GAP_MS)
@@ -573,8 +575,6 @@ static void render(int64_t now) {
      * layer glow is showing, so the change would otherwise be invisible. The
      * confirmation plays in place of the decoration for a moment, without
      * changing which mode the group is actually in. */
-    bool base_showing = state.mode == STATUS_GARLAND || state.mode == STATUS_GLOW ||
-                        state.mode == STATUS_IDLE || state.mode == STATUS_LAYER;
     if (base_showing && now < state.confirm_until && state.confirm_until - now <= CONFIRM_MS) {
         if (state.confirm_mode == STATUS_GARLAND) {
             render_garland(now);

@@ -274,6 +274,17 @@ static int frame_lit_count(void) {
     return lit;
 }
 
+/* Which of the five board LEDs are lit in the last frame, bit 0 = LED 1. */
+static uint8_t frame_lit_mask(void) {
+    uint8_t mask = 0;
+    for (size_t i = 0; i < STRIP_LENGTH; i++) {
+        if (stub_last_frame[i].r || stub_last_frame[i].g || stub_last_frame[i].b) {
+            mask |= (uint8_t)(1U << i);
+        }
+    }
+    return mask;
+}
+
 /* --- cases -------------------------------------------------------------- */
 
 static void test_idle_is_dark(void) {
@@ -390,29 +401,27 @@ static void test_battery_bar(void) {
     CHECK(frame_lit_count() == 5, "100%% should light all 5 LEDs, got %d", frame_lit_count());
     CHECK(!frame_all_dark(), "100%% frame is dark");
 
-    /* Bands as specified: 80-100 five, 60-80 four, 40-60 three, 20-40 two,
-     * and below 20 a single LED. Each boundary belongs to the band above it,
-     * so 20% lights two. */
-    send_battery(21);
-    zmk_status_leds_show_battery();
-    frame();
-    CHECK(frame_lit_count() == 2, "21%% should light 2 LEDs, got %d", frame_lit_count());
+    /* The bands, by which LEDs light rather than how many: all five at
+     * 80-100%, LEDs 2-5 at 60-80%, LEDs 1, 2 and 5 at 40-60%, LEDs 3 and 4
+     * at 20-40%, and LED 1 below that. Each boundary belongs to the band
+     * above it, so 20% lights LEDs 3 and 4. */
+    static const struct {
+        uint8_t percent;
+        uint8_t mask;
+    } bands[] = {
+        {90, 0x1F}, {80, 0x1F}, {70, 0x1E}, {60, 0x1E}, {50, 0x13},
+        {40, 0x13}, {30, 0x0C}, {21, 0x0C}, {20, 0x0C}, {19, 0x01},
+        {10, 0x01}, {1, 0x01},
+    };
 
-    send_battery(20);
-    zmk_status_leds_show_battery();
-    frame();
-    CHECK(frame_lit_count() == 2, "20%% is the bottom of the two-LED band, got %d",
-          frame_lit_count());
-
-    send_battery(19);
-    zmk_status_leds_show_battery();
-    frame();
-    CHECK(frame_lit_count() == 1, "19%% should light 1 LED, got %d", frame_lit_count());
-
-    send_battery(1);
-    zmk_status_leds_show_battery();
-    frame();
-    CHECK(frame_lit_count() == 1, "1%% should still light 1 LED, got %d", frame_lit_count());
+    for (size_t i = 0; i < sizeof(bands) / sizeof(bands[0]); i++) {
+        send_battery(bands[i].percent);
+        zmk_status_leds_show_battery();
+        frame();
+        CHECK(frame_lit_mask() == bands[i].mask,
+              "%u%% should light mask 0x%02X, got 0x%02X", (unsigned)bands[i].percent,
+              bands[i].mask, frame_lit_mask());
+    }
 }
 
 static void test_battery_low_is_red(void) {
@@ -423,7 +432,7 @@ static void test_battery_low_is_red(void) {
     send_battery(20);
     zmk_status_leds_show_battery();
     frame();
-    CHECK(stub_last_frame[0].r > stub_last_frame[0].g, "20%% is not red");
+    CHECK(stub_last_frame[2].r > stub_last_frame[2].g, "the 20%% band (LEDs 3 and 4) was not red");
 
     send_battery(80);
     zmk_status_leds_show_battery();

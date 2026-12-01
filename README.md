@@ -48,14 +48,14 @@ Selecting blinks twice, `&bt_clear` twice, `&bt_clear_all` four times all five. 
 | 4 | 3, 4 |
 | 5 | control layer, runs the glow instead |
 
-**Battery** — bar of `1.5 s`, one LED per 20%.
+**Battery** — bar of `1.5 s`, showing which LEDs light rather than how many.
 
 | Level | LEDs | Colour |
 |---|---|---|
-| 80–100% | 5 | green |
-| 60–79% | 4 | green |
-| 40–59% | 3 | orange |
-| 20–39% | 2 | orange |
+| 80–100% | 1, 2, 3, 4, 5 (all) | green |
+| 60–79% | 2, 3, 4, 5 | green |
+| 40–59% | 1, 2, 5 | orange |
+| 20–39% | 3, 4 | orange |
 | 0–19% | 1 | red |
 
 On demand with `&batt_status` only — a report never lights the strip: the level comes from voltage, which sags with the radio and the LEDs, so periodic reports used to wobble across 5% boundaries and flash the strip at random. Below 20% blinks once per 10 min; below 10% double-blinks once per min.

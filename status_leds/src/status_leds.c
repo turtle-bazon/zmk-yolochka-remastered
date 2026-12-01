@@ -163,42 +163,6 @@ static void show(void) {
     }
 }
 
-/* The underglow colour, which is also what the LEDs idle at. The underglow
- * exposes no colour getter, but calc_hue(0) returns its stored colour
- * unchanged, so asking it for a zero-step gives the live colour. */
-static struct led_rgb underglow_colour(void) {
-    /* The colour is mirrored whether or not the underglow is switched on. The
-     * shield turns the underglow off on battery (AUTO_OFF_USB), and following
-     * that here would leave the status LEDs dark exactly when the keyboard is
-     * used wirelessly, which reads as "the LEDs do not work". */
-    struct zmk_led_hsb hsb = zmk_rgb_underglow_calc_hue(0);
-    if (hsb.h == 0 && hsb.s == 0 && hsb.b == 0) {
-        /* No underglow to mirror: fall back to the configured start colour. */
-        hsb = (struct zmk_led_hsb){
-            .h = UNDERGLOW_HUE,
-            .s = UNDERGLOW_SAT,
-            .b = UNDERGLOW_BRT,
-        };
-    }
-
-    /* The underglow is capped to keep its current draw down, and the status
-     * LEDs follow it there: five at full white would draw more than the
-     * thirty-six they mirror. */
-    if (hsb.b > UNDERGLOW_BRT_MAX) {
-        hsb.b = UNDERGLOW_BRT_MAX;
-    }
-
-    /* The underglow often runs very dim (BRT_START is 10, about 6 of 255).
-     * Mirroring that literally makes five status LEDs look dead, so the hue
-     * and saturation are followed but a dim setting is lifted to a visible
-     * floor. An explicit zero stays dark: that is the user asking for off. */
-    if (hsb.b > 0 && hsb.b < IDLE_BRT_MIN) {
-        hsb.b = IDLE_BRT_MIN;
-    }
-
-    return hsb_to_rgb(hsb);
-}
-
 /* A colour per Bluetooth profile, so the profile is recognisable at a glance. */
 static struct led_rgb profile_colour(uint8_t profile) {
     switch (profile) {
@@ -337,7 +301,7 @@ static void render(int64_t now) {
     }
     case STATUS_IDLE:
     default:
-        fill(underglow_colour());
+        fill((struct led_rgb){0});
         break;
     }
 }
@@ -438,6 +402,13 @@ int zmk_status_leds_show_battery(void) {
     state.battery = zmk_battery_state_of_charge();
     state.battery_seen = true;
     start_mode(STATUS_BATTERY, BATTERY_FLASH_MS);
+    schedule_next_frame();
+    return 0;
+}
+
+int zmk_status_leds_show_profile(void) {
+    k_work_cancel_delayable(&frame_work);
+    start_mode(STATUS_PROFILE, FLASH_MS * 3);
     schedule_next_frame();
     return 0;
 }

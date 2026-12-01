@@ -18,3 +18,7 @@ bool zmk_status_leds_garland_active(void);
 /* Shows the battery level now, without waiting for a report to change, and
  * holds it long enough to read. Returns 0 on success. */
 int zmk_status_leds_show_battery(void);
+
+/* Shows the current Bluetooth profile now, blinking its colour long enough
+ * to read. Returns 0 on success. */
+int zmk_status_leds_show_profile(void);

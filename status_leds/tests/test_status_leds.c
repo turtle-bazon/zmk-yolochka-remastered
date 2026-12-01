@@ -183,21 +183,12 @@ static int frame_lit_count(void) {
 
 /* --- cases -------------------------------------------------------------- */
 
-static void test_idle_mirrors_underglow(void) {
-    current_test = "idle mirrors underglow";
-    stub_underglow_on = true;
+static void test_idle_is_dark(void) {
+    current_test = "idle is dark";
     state.mode = STATUS_IDLE;
     state.garland = false;
     frame();
-    CHECK(!frame_all_dark(), "underglow on, but the LEDs are dark");
-
-    /* A shield with AUTO_OFF_USB switches the underglow off on battery. The
-     * colour is still mirrored: going dark here would make the status LEDs
-     * look broken exactly when the keyboard is used wirelessly. */
-    stub_underglow_on = false;
-    frame();
-    CHECK(!frame_all_dark(), "underglow off, but the LEDs went dark");
-    stub_underglow_on = true;
+    CHECK(frame_all_dark(), "idle should leave the LEDs off");
 }
 
 static void test_frames_run_on_low_priority_queue(void) {
@@ -216,96 +207,6 @@ static void test_frames_run_on_low_priority_queue(void) {
           "the next frame was not scheduled on the low-priority queue");
     CHECK(stub_schedule_calls == before_system,
           "a frame was scheduled on the system work queue");
-}
-
-static void test_idle_follows_live_colour(void) {
-    current_test = "idle follows the live underglow colour";
-    /* The flash parity in other tests depends on the absolute fake clock, so
-     * give it back unchanged. */
-    int64_t clock_before = fake_now;
-    stub_underglow_on = true;
-    state.mode = STATUS_IDLE;
-    state.garland = false;
-
-    /* Red underglow: the status LEDs must be red too. */
-    stub_underglow_colour = (struct zmk_led_hsb){.h = 0, .s = 100, .b = 100};
-    frame();
-    struct led_rgb red = pixels[0];
-    CHECK(red.r > 60, "red underglow did not make the LEDs red");
-    CHECK(red.r > red.g && red.r > red.b, "red underglow did not dominate red");
-
-    /* Green: they must follow the change, not keep the start colour. */
-    stub_underglow_colour = (struct zmk_led_hsb){.h = 120, .s = 100, .b = 100};
-    frame();
-    struct led_rgb green = pixels[0];
-    CHECK(green.g > 60, "green underglow did not make the LEDs green");
-    CHECK(green.g > green.r && green.g > green.b, "green underglow did not dominate green");
-
-    /* Blue. */
-    stub_underglow_colour = (struct zmk_led_hsb){.h = 240, .s = 100, .b = 100};
-    frame();
-    CHECK(pixels[0].b > pixels[0].r && pixels[0].b > pixels[0].g,
-          "blue underglow did not dominate blue");
-
-    /* Saturation 0 is white whatever the hue. */
-    stub_underglow_colour = (struct zmk_led_hsb){.h = 200, .s = 0, .b = 100};
-    frame();
-    CHECK(pixels[0].r == pixels[0].g && pixels[0].g == pixels[0].b,
-          "saturation 0 did not give a neutral colour");
-
-    stub_underglow_colour = (struct zmk_led_hsb){.h = 0, .s = 0, .b = 0};
-    fake_now = clock_before;
-}
-
-static void test_idle_brightness_capped(void) {
-    current_test = "idle brightness is capped to the underglow maximum";
-    int64_t clock_before = fake_now;
-    stub_underglow_on = true;
-    state.mode = STATUS_IDLE;
-    state.garland = false;
-
-    /* Full white is the worst case: five LEDs of it outdraw the strip. */
-    stub_underglow_colour = (struct zmk_led_hsb){.h = 0, .s = 0, .b = 100};
-    frame();
-    CHECK(pixels[0].r <= UNDERGLOW_BRT_MAX * 255 / 100 + 1,
-          "a capped channel came out above the cap");
-    CHECK(pixels[0].r > 0, "a capped channel was scaled away to nothing");
-
-    stub_underglow_colour = (struct zmk_led_hsb){.h = 0, .s = 0, .b = 0};
-    fake_now = clock_before;
-}
-
-static void test_live_colour_extremes(void) {
-    current_test = "live colour extremes stay in range";
-    int64_t clock_before = fake_now;
-    stub_underglow_on = true;
-    state.mode = STATUS_IDLE;
-    state.garland = false;
-
-    /* ZMK wraps hue at 360 rather than 359, so 360 must be red, not black. */
-    stub_underglow_colour = (struct zmk_led_hsb){.h = 360, .s = 100, .b = 100};
-    frame();
-    CHECK(pixels[0].r > pixels[0].g && pixels[0].r > pixels[0].b,
-          "hue 360 was not the same red as hue 0");
-
-    /* Every hue around the circle, at full brightness, must stay lit. */
-    for (int hue = 0; hue <= 360; hue += 30) {
-        stub_underglow_colour = (struct zmk_led_hsb){.h = hue, .s = 100, .b = 100};
-        frame();
-        CHECK(pixels[0].r || pixels[0].g || pixels[0].b, "a hue came out black");
-    }
-
-    /* Saturation 0 is white, brightness 0 is black. */
-    stub_underglow_colour = (struct zmk_led_hsb){.h = 0, .s = 0, .b = 100};
-    frame();
-    CHECK(pixels[0].r == 0xFF || pixels[0].r > 0x60, "saturation 0 was not bright white");
-
-    stub_underglow_colour = (struct zmk_led_hsb){.h = 0, .s = 100, .b = 0};
-    frame();
-    CHECK(frame_all_dark(), "brightness 0 was not dark");
-
-    stub_underglow_colour = (struct zmk_led_hsb){.h = 0, .s = 0, .b = 0};
-    fake_now = clock_before;
 }
 
 static void test_profile_flashes(void) {
@@ -333,7 +234,7 @@ static void test_profile_flash_expires(void) {
 
     advance(FLASH_MS);
     frame();
-    CHECK(!frame_all_dark(), "after the flash, the underglow colour should return");
+    CHECK(frame_all_dark(), "after the flash, the LEDs should be dark");
 }
 
 static void test_profile_colours_differ(void) {
@@ -942,35 +843,6 @@ static void test_batt_status_returns_to_garland(void) {
     send_battery(80);
 }
 
-static void test_dim_underglow_is_still_visible(void) {
-    current_test = "a dim underglow still lights the status LEDs";
-    /* BRT_START is 10 (about 6 of 255). Mirroring that literally left all
-     * five LEDs looking dead, which is what the user reported. */
-    state.mode = STATUS_IDLE;
-    state.garland = false;
-    state.battery = 80;
-    stub_underglow_on = true;
-    stub_underglow_colour = (struct zmk_led_hsb){.h = 40, .s = 100, .b = 10};
-    frame();
-    /* Brightness 10 alone renders to about 25 of 255, which reads as "off" on
-     * five small LEDs. The floor lifts it into a plainly visible range. */
-    int brightest = 0;
-    for (size_t i = 0; i < STRIP_LENGTH; i++) {
-        if (pixels[i].r > brightest) {
-            brightest = pixels[i].r;
-        }
-        if (pixels[i].g > brightest) {
-            brightest = pixels[i].g;
-        }
-    }
-    CHECK(brightest >= 64, "brightness 10 stayed at %d of 255, too dim to see", brightest);
-
-    /* An explicit zero is the user asking for off and must stay dark. */
-    stub_underglow_colour = (struct zmk_led_hsb){.h = 40, .s = 100, .b = 0};
-    frame();
-    CHECK(frame_all_dark(), "brightness 0 was lifted to a visible colour");
-}
-
 static void test_garland_moves_along_the_strip(void) {
     current_test = "the garland chases along the strip";
     state.mode = STATUS_GARLAND;
@@ -1036,11 +908,8 @@ static void test_batt_status_shows_the_level(void) {
     CHECK(state.mode == STATUS_IDLE, "the battery display never went back to idle");
 }
 int main(void) {
-    test_idle_mirrors_underglow();
+    test_idle_is_dark();
     test_frames_run_on_low_priority_queue();
-    test_idle_follows_live_colour();
-    test_idle_brightness_capped();
-    test_live_colour_extremes();
     test_profile_flashes();
     test_profile_flash_expires();
     test_profile_colours_differ();
@@ -1072,7 +941,6 @@ int main(void) {
     test_garland_key_release_is_quiet();
     test_garland_key_animates_the_strip();
 
-    test_dim_underglow_is_still_visible();
     test_garland_moves_along_the_strip();
     test_batt_status_shows_the_level();
     test_low_battery_blinks_once_a_minute();

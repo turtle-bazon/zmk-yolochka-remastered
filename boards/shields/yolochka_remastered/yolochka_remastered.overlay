@@ -74,6 +74,11 @@
             compatible = "zmk,behavior-status-leds-batt-status";
             #binding-cells = <0>;
         };
+
+        bt_status: bt_status {
+            compatible = "zmk,behavior-status-leds-bt-status";
+            #binding-cells = <0>;
+        };
     };
 };
 

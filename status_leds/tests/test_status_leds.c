@@ -409,9 +409,12 @@ static void test_battery_bar(void) {
         uint8_t percent;
         uint8_t mask;
     } bands[] = {
-        {90, 0x1F}, {80, 0x1F}, {70, 0x1E}, {60, 0x1E}, {50, 0x13},
-        {40, 0x13}, {30, 0x0C}, {21, 0x0C}, {20, 0x0C}, {19, 0x01},
-        {10, 0x01}, {1, 0x01},
+        /* Every band's top and bottom, then an over-range reading: a value
+         * above 100 still shows the top band rather than an empty strip. */
+        {100, 0x1F}, {90, 0x1F}, {80, 0x1F}, {79, 0x1E}, {70, 0x1E},
+        {60, 0x1E}, {59, 0x13}, {50, 0x13}, {40, 0x13}, {39, 0x0C},
+        {30, 0x0C}, {21, 0x0C}, {20, 0x0C}, {19, 0x01}, {10, 0x01},
+        {1, 0x01}, {0, 0x01}, {255, 0x1F},
     };
 
     for (size_t i = 0; i < sizeof(bands) / sizeof(bands[0]); i++) {
@@ -1839,6 +1842,35 @@ static void test_low_battery_blinks_every_ten_minutes(void) {
     CHECK(quiet, "the blink window is the whole minute, so it never stops");
 }
 
+static void test_requested_bar_is_steady_while_the_warning_blinks(void) {
+    current_test = "the requested bar stays steady while the warning blinks";
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+    state.confirm_until = 0; /* only the warning and the bar are in play */
+    send_battery(5);          /* below 10%, so the critical double-blink is live */
+
+    int64_t saved_now = fake_now;
+
+    /* Park in the dark gap between the two pulses of the critical blink:
+     * 800 ms into the 60 s period sits between the 600 ms pulses. */
+    fake_now = 800;
+    state.mode = STATUS_IDLE;
+    frame();
+    CHECK(frame_lit_mask() == 0x00, "the warning should own the strip in its gap, mask 0x%02X",
+          (unsigned)frame_lit_mask());
+
+    /* The same instant with the bar the user asked for on screen: the
+     * warning must not interrupt a requested display, so LED 1 stays lit. */
+    fake_now = 800;
+    zmk_status_leds_show_battery();
+    frame();
+    CHECK(frame_lit_mask() == 0x01, "the warning interrupted the requested bar, mask 0x%02X",
+          (unsigned)frame_lit_mask());
+
+    fake_now = saved_now;
+    state.mode = STATUS_IDLE;
+}
+
 static void test_low_battery_blinks_during_garland(void) {
     current_test = "a low battery blinks even while the garland plays";
     send_battery(10);
@@ -2910,6 +2942,7 @@ int main(void) {
     test_low_battery_blinks_every_ten_minutes();
     test_critical_battery_double_blinks();
     test_battery_changed_does_not_flash();
+    test_requested_bar_is_steady_while_the_warning_blinks();
     test_low_battery_blinks_during_garland();
     test_batt_status_returns_to_garland();
     test_batt_status_at_extremes();

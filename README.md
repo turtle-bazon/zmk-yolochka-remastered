@@ -66,7 +66,7 @@ On demand with `&batt_status` only — a report never lights the strip: the leve
 
 ### Control layer
 
-Reached by the `go-settings` combo: hold `&mo 4` on Upper, then press both middle thumb keys together (`&to 5`). No default-layer key opens it.
+Reached by pressing **two middle thumbs, then two inner thumbs**: the middle pair holds `&mo 1` (Upper), where those same keys become `&mo 4`, so the inner pair fires the `go-settings` combo (`&to 5`).
 
 | Key | Action |
 |---|---|

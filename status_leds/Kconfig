@@ -7,9 +7,42 @@ config ZMK_STATUS_LEDS
     select ZMK_LOW_PRIORITY_WORK_QUEUE
     default y
     help
-      Drive the second LED group as status indicators: the underglow colour by
-      default, with flashes for the active Bluetooth profile, the battery
-      level and the active layer. The garland animation imitates a string of
-      fairy lights.
+      Drive the second LED group as status indicators: dark while idle, with
+      flashes for the active Bluetooth profile, the battery level and the
+      active layer. The garland animation imitates a string of fairy lights.
       Frames are drawn on the low-priority work queue so the blocking strip
       write never delays key processing.
+
+config ZMK_STATUS_LEDS_GARLAND_COLOURS
+    string "Garland colours, as RRGGBB values"
+    depends on ZMK_STATUS_LEDS
+    default "FF0000,00FF80,0000FF,00FFFF,00FF00"
+    help
+      The colours the garland cycles through, one per LED, written as a comma
+      or space separated list of RRGGBB hex values (1 to 16 of them). Solid
+      colours: the strip steps between them rather than blending.
+
+      Which colours are actually visible depends on the case. A turquoise case
+      passes green and blue and dulls red, so orange reads as green, purple as
+      blue and white as cyan there; that is why the default is red, mint, blue,
+      cyan, green. A clear or differently coloured case can use any palette.
+
+      A value that does not parse leaves the built-in default in place.
+
+config ZMK_STATUS_LEDS_GARLAND_BRIGHTNESS
+    int "Garland brightness"
+    depends on ZMK_STATUS_LEDS
+    range 1 100
+    default 45
+    help
+      Percentage of each palette colour used by the garland, so the five
+      status LEDs do not outshine the 36-LED underglow.
+
+config ZMK_STATUS_LEDS_GARLAND_STEP_MS
+    int "Garland step, in milliseconds"
+    depends on ZMK_STATUS_LEDS
+    range 50 10000
+    default 500
+    help
+      How long each colour is held before the palette shifts one LED along
+      the group.

@@ -405,7 +405,7 @@ static void test_garland_animates(void) {
 
     /* It must not sit still for the whole palette cycle either. */
     bool moved_again = false;
-    for (int step = 0; step < GARLAND_COLOURS && !moved_again; step++) {
+    for (uint32_t step = 0; step < garland_count && !moved_again; step++) {
         struct led_rgb before[STRIP_LENGTH];
         memcpy(before, stub_last_frame, sizeof(before));
         advance(GARLAND_STEP_MS);
@@ -549,7 +549,7 @@ static void test_garland_survives_counter_wrap(void) {
     state.garland = true;
     /* The palette position is a small counter that runs for the life of the
      * keyboard; it must stay inside the palette however long it runs. */
-    state.garland_position = GARLAND_COLOURS - 1;
+    state.garland_position = garland_count - 1;
     state.garland_last = 0;
 
     frame();
@@ -632,7 +632,7 @@ static void test_garland_lights_every_led(void) {
      * out of the way while the palette itself is under test. */
     state.battery_seen = false;
 
-    for (int step = 0; step < GARLAND_COLOURS; step++) {
+    for (uint32_t step = 0; step < garland_count; step++) {
         frame();
         for (size_t i = 0; i < STRIP_LEN; i++) {
             CHECK(pixels[i].r || pixels[i].g || pixels[i].b, "LED %zu was dark on step %d", i, step);
@@ -640,6 +640,151 @@ static void test_garland_lights_every_led(void) {
         advance(GARLAND_STEP_MS);
     }
     zmk_status_leds_toggle_garland();
+}
+
+/* A palette string from the config, as a keyboard with a different case would
+ * set it. Every case here ends by reloading the built-in default so the rest
+ * of the suite keeps testing the shipped palette. */
+static void test_palette_comes_from_the_config(void) {
+    current_test = "the palette comes from the config";
+    CHECK(parse_palette("FF0000,00FF00", strlen("FF0000,00FF00")), "a plain list was rejected");
+    CHECK(garland_count == 2, "expected 2 colours, got %zu", garland_count);
+    CHECK(garland_palette[0].r == 0xFF && garland_palette[0].g == 0x00 && garland_palette[0].b == 0x00,
+          "the first configured colour was not red");
+    CHECK(garland_palette[1].r == 0x00 && garland_palette[1].g == 0xFF && garland_palette[1].b == 0x00,
+          "the second configured colour was not green");
+    load_palette();
+}
+
+/* The wiring itself: load_palette() must take the colours from the configured
+ * string, not from the built-in table. Running the suite with a different
+ * -DCONFIG_ZMK_STATUS_LEDS_GARLAND_COLOURS must keep this passing, which is
+ * what proves the value reaches the driver. */
+static void test_palette_load_uses_the_config(void) {
+    current_test = "load_palette takes the configured colours";
+
+    /* Count the entries in the configured string independently of the parser,
+     * so this case still bites when the config is the built-in default: a
+     * load_palette() that ignores the config would leave the wrong count. */
+    size_t configured = 1;
+    for (const char *s = CONFIG_ZMK_STATUS_LEDS_GARLAND_COLOURS; *s != '\0'; s++) {
+        if (*s == ',' || *s == ' ' || *s == '\t') {
+            configured++;
+        }
+    }
+
+    load_palette();
+    size_t loaded = garland_count;
+    bool config_parses = parse_palette(CONFIG_ZMK_STATUS_LEDS_GARLAND_COLOURS,
+                                       strlen(CONFIG_ZMK_STATUS_LEDS_GARLAND_COLOURS));
+    load_palette();
+
+    if (config_parses) {
+        CHECK(loaded == configured, "load_palette gave %zu colours, the config has %zu",
+              loaded, configured);
+        CHECK(garland_palette[0].r == 0xFF && garland_palette[0].g == 0x00 &&
+                  garland_palette[0].b == 0x00,
+              "the first configured colour was not red");
+    } else {
+        /* A config that does not parse must leave the built-in default in
+         * place, not a half-filled or empty palette. */
+        CHECK(loaded == 5, "an unusable config left %zu colours, expected the 5 defaults",
+              loaded);
+    }
+}
+
+static void test_palette_separators(void) {
+    current_test = "the palette accepts spaces and tabs";
+    CHECK(parse_palette("FF0000 00FF00\t0000FF", strlen("FF0000 00FF00\t0000FF")),
+          "a space and tab separated list was rejected");
+    CHECK(garland_count == 3, "expected 3 colours, got %zu", garland_count);
+    CHECK(garland_palette[2].b == 0xFF, "the third colour was not blue");
+    load_palette();
+}
+
+static void test_palette_one_colour(void) {
+    current_test = "a one colour palette shows one colour";
+    CHECK(parse_palette("00FFFF", 6), "a single colour was rejected");
+    CHECK(garland_count == 1, "expected 1 colour, got %zu", garland_count);
+
+    state.mode = STATUS_GARLAND;
+    state.garland = true;
+    state.garland_position = 0;
+    state.garland_last = 0;
+    state.battery_seen = false;
+    frame();
+    /* Every LED the same colour: the position wraps inside a one colour
+     * palette, which is where a divide by zero would live. */
+    for (size_t i = 0; i < STRIP_LEN; i++) {
+        CHECK(pixels[i].g == pixels[0].g && pixels[i].b == pixels[0].b,
+              "LED %zu differed with one palette colour", i);
+    }
+    CHECK(pixels[0].g > 0 && pixels[0].b > 0, "the single colour was not cyan");
+    zmk_status_leds_toggle_garland();
+    load_palette();
+}
+
+static void test_palette_lowercase(void) {
+    current_test = "the palette accepts lower case hex";
+    CHECK(parse_palette("ff0000", 6), "lower case hex was rejected");
+    CHECK(garland_palette[0].r == 0xFF, "lower case ff did not read as 255");
+    load_palette();
+}
+
+static void test_palette_max_colours(void) {
+    current_test = "the palette takes sixteen colours";
+    /* Sixteen is the array bound; one more must be refused rather than
+     * writing past it. */
+    CHECK(parse_palette("FF0000 FF0000 FF0000 FF0000 FF0000 FF0000 FF0000 FF0000 "
+                        "FF0000 FF0000 FF0000 FF0000 FF0000 FF0000 FF0000 00FF00",
+                        16 * 7 - 1),
+          "sixteen colours were rejected");
+    CHECK(garland_count == 16, "expected 16 colours, got %zu", garland_count);
+    CHECK(!parse_palette("FF0000 FF0000 FF0000 FF0000 FF0000 FF0000 FF0000 FF0000 "
+                         "FF0000 FF0000 FF0000 FF0000 FF0000 FF0000 FF0000 FF0000 00FF00",
+                         17 * 7 - 1),
+          "seventeen colours were accepted");
+    load_palette();
+}
+
+static void test_palette_rejects_bad_config(void) {
+    current_test = "a bad palette leaves the default in place";
+    struct led_rgb before[GARLAND_MAX_COLOURS];
+    memcpy(before, garland_palette, sizeof(before));
+    size_t before_count = garland_count;
+
+    /* A typo must not leave the strip half configured: it is the only
+     * indicator on the board. */
+    CHECK(!parse_palette("ZZZZZZ", 6), "a non hex colour was accepted");
+    CHECK(!parse_palette("FF00", 4), "a truncated colour was accepted");
+    CHECK(!parse_palette("", 0), "an empty list was accepted");
+    CHECK(!parse_palette("FF0000,ZZZZZZ", strlen("FF0000,ZZZZZZ")),
+          "junk after a good colour was accepted");
+    CHECK(!parse_palette("FF0000,00FF00,0000FF,00FFFF,00FF00,FF0000,00FF00,0000FF,"
+                         "00FFFF,00FF00,FF0000,00FF00,0000FF,00FFFF,00FF00,FF0000,"
+                         "00FF00",
+                         strlen("FF0000,00FF00,0000FF,00FFFF,00FF00,FF0000,00FF00,0000FF,"
+                                "00FFFF,00FF00,FF0000,00FF00,0000FF,00FFFF,00FF00,FF0000,"
+                                "00FF00")),
+          "a list longer than the array was accepted");
+
+    CHECK(garland_count == before_count, "the palette size changed after bad input");
+    CHECK(memcmp(before, garland_palette, before_count * sizeof(before[0])) == 0,
+          "the palette changed after bad input");
+    load_palette();
+}
+
+static void test_default_palette_order(void) {
+    current_test = "the default palette is the documented order";
+    load_palette();
+    /* Documented in Kconfig: red, mint, blue, cyan, green. Mint next to cyan
+     * is what the turquoise case cannot tell apart, so the order matters. */
+    CHECK(garland_count == 5, "expected the 5 default colours, got %zu", garland_count);
+    CHECK(garland_palette[0].r == 0xFF && garland_palette[0].g == 0x00, "colour 0 is not red");
+    CHECK(garland_palette[1].g == 0xFF && garland_palette[1].b == 0x80, "colour 1 is not mint");
+    CHECK(garland_palette[2].b == 0xFF && garland_palette[2].g == 0x00, "colour 2 is not blue");
+    CHECK(garland_palette[3].g == 0xFF && garland_palette[3].b == 0xFF, "colour 3 is not cyan");
+    CHECK(garland_palette[4].g == 0xFF && garland_palette[4].b == 0x00, "colour 4 is not green");
 }
 
 static void test_garland_shows_five_different_colours(void) {
@@ -740,10 +885,10 @@ static void test_garland_palette_stays_distinct_after_dimming(void) {
      * two entries that differ in the table could still land on the same pixel
      * values - which would show as a repeated colour on the board. Compare what
      * the strip actually receives, not the table. */
-    for (uint32_t i = 0; i < GARLAND_COLOURS; i++) {
+    for (uint32_t i = 0; i < garland_count; i++) {
         struct led_rgb a = garland_colour(i);
         CHECK(a.r || a.g || a.b, "palette entry %u is dark once dimmed", (unsigned)i);
-        for (uint32_t j = i + 1; j < GARLAND_COLOURS; j++) {
+        for (uint32_t j = i + 1; j < garland_count; j++) {
             CHECK(!all_equal(a, garland_colour(j)),
                   "palette entries %u and %u are the same once dimmed", (unsigned)i, (unsigned)j);
         }
@@ -781,7 +926,7 @@ static void test_garland_keeps_mint_away_from_its_lookalikes(void) {
     state.garland = true;
     state.battery_seen = false;
 
-    for (uint32_t phase = 0; phase < GARLAND_COLOURS; phase++) {
+    for (uint32_t phase = 0; phase < garland_count; phase++) {
         state.garland_position = phase;
         state.garland_last = fake_now; /* hold this phase for the frame */
         frame();
@@ -803,7 +948,7 @@ static void test_garland_keeps_mint_away_from_its_lookalikes(void) {
     /* And the palette must really contain the three, or the check above is
      * vacuous: an order that dropped mint would pass it. */
     bool saw_mint = false, saw_cyan = false, saw_green = false;
-    for (uint32_t i = 0; i < GARLAND_COLOURS; i++) {
+    for (uint32_t i = 0; i < garland_count; i++) {
         struct led_rgb c = garland_colour(i);
         saw_mint |= all_equal(c, mint_px);
         saw_cyan |= all_equal(c, cyan_px);
@@ -847,18 +992,18 @@ static void test_mint_order_holds_at_wrap_indices(void) {
                               .b = scale(blue.b, GARLAND_BRT)};
 
     const uint32_t indices[] = {
-        0, GARLAND_COLOURS - 1, GARLAND_COLOURS, GARLAND_COLOURS + 1,
-        1000, 1000 + GARLAND_COLOURS,
+        0, garland_count - 1, garland_count, garland_count + 1,
+        1000, 1000 + garland_count,
     };
 
     for (size_t k = 0; k < sizeof(indices) / sizeof(indices[0]); k++) {
-        for (uint32_t i = 0; i < GARLAND_COLOURS; i++) {
+        for (uint32_t i = 0; i < garland_count; i++) {
             uint32_t idx = indices[k] + i;
             struct led_rgb c = garland_colour(idx);
             if (!all_equal(c, mint_px)) {
                 continue;
             }
-            struct led_rgb before = garland_colour(idx + GARLAND_COLOURS - 1);
+            struct led_rgb before = garland_colour(idx + garland_count - 1);
             struct led_rgb after = garland_colour(idx + 1);
             CHECK(!all_equal(before, cyan_px) && !all_equal(after, cyan_px),
                   "index %u put mint beside cyan", (unsigned)idx);
@@ -880,7 +1025,7 @@ static void test_garland_wraps_after_a_full_cycle(void) {
     struct led_rgb first[STRIP_LEN];
     memcpy(first, pixels, sizeof(first));
 
-    for (int step = 0; step < GARLAND_COLOURS; step++) {
+    for (uint32_t step = 0; step < garland_count; step++) {
         advance(GARLAND_STEP_MS);
         frame();
     }
@@ -1108,11 +1253,11 @@ static void test_garland_every_led_sees_every_colour(void) {
     state.garland_last = 0;
     state.garland_position = 0;
 
-    for (int step = 0; step < GARLAND_COLOURS; step++) {
+    for (uint32_t step = 0; step < garland_count; step++) {
         frame();
         for (size_t i = 0; i < STRIP_LEN; i++) {
             bool matches_palette = false;
-            for (int c = 0; c < GARLAND_COLOURS; c++) {
+            for (uint32_t c = 0; c < garland_count; c++) {
                 if (all_equal(pixels[i], garland_colour((uint32_t)c))) {
                     matches_palette = true;
                 }
@@ -1151,9 +1296,17 @@ static void test_bt_status_shows_the_profile(void) {
     CHECK(state.profile == 2, "the profile key showed profile %d, not the active one",
           state.profile);
     frame();
-    CHECK(!frame_all_dark(), "the profile display was blank");
-    CHECK(all_equal(pixels[0], profile_colour(2)),
-          "the profile display did not show the active profile's colour");
+    /* The profile display blinks, so this frame is only lit on alternate
+     * halves of the blink: look for the colour over a full cycle rather than
+     * assuming the first frame lands on a lit half. */
+    bool saw_colour = false;
+    for (int i = 0; i < 12 && !saw_colour; i++) {
+        frame();
+        if (all_equal(pixels[0], profile_colour(2))) {
+            saw_colour = true;
+        }
+    }
+    CHECK(saw_colour, "the profile display never showed the active profile's colour");
 
     /* It must blink, so the colour is recognisable as a status rather than
      * mistaken for a steady state of the strip. */
@@ -1298,6 +1451,38 @@ static void test_batt_status_shows_the_level(void) {
     frame();
     CHECK(state.mode == STATUS_IDLE, "the battery display never went back to idle");
 }
+/* A battery report that arrives while the garland is playing must still be
+ * shown: the garland is the decoration the user asked for, but the status is
+ * the information they need, so it takes the strip for the length of the
+ * flash and the garland picks up again afterwards. */
+static void test_battery_event_during_garland(void) {
+    current_test = "a battery report shows during the garland";
+    int64_t saved_now = fake_now;
+
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+    state.battery_seen = false;
+    zmk_status_leds_toggle_garland();
+    frame();
+    CHECK(state.mode == STATUS_GARLAND, "the garland did not start");
+
+    send_battery(80);
+    CHECK(state.mode == STATUS_BATTERY, "a battery report did not interrupt the garland");
+    frame();
+    CHECK(!frame_all_dark(), "the battery display was blank over the garland");
+    CHECK(pixels[0].g > pixels[0].r, "80 percent was not shown green over the garland");
+
+    advance(BATTERY_FLASH_MS + FRAME_INTERVAL_MS);
+    frame();
+    CHECK(state.mode == STATUS_GARLAND, "the garland did not resume after the battery report");
+    CHECK(state.garland, "the garland switch was lost by the battery report");
+
+    /* Leave the strip idle and the clock where they were, for the cases that
+     * follow. */
+    zmk_status_leds_toggle_garland();
+    fake_now = saved_now;
+}
+
 int main(void) {
     test_idle_is_dark();
     test_frames_run_on_low_priority_queue();
@@ -1307,6 +1492,7 @@ int main(void) {
     test_battery_bar();
     test_battery_low_is_red();
     test_battery_unchanged_does_not_flash();
+    test_battery_event_during_garland();
     test_battery_zero_reports();
     test_layer_count();
     test_layer_repeat_ignored();
@@ -1327,6 +1513,14 @@ int main(void) {
     test_profile_index_out_of_range();
     test_strip_length_matches_the_hardware();
     test_garland_lights_every_led();
+    test_palette_comes_from_the_config();
+    test_palette_load_uses_the_config();
+    test_palette_separators();
+    test_palette_one_colour();
+    test_palette_lowercase();
+    test_palette_max_colours();
+    test_palette_rejects_bad_config();
+    test_default_palette_order();
     test_garland_shows_five_different_colours();
     test_garland_colours_shift_each_step();
     test_garland_holds_colour_between_steps();

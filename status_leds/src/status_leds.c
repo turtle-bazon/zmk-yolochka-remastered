@@ -42,12 +42,30 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 
 /* Garland: a palette of solid colours, one per LED, shifting along the group
  * every half second. Each LED shows one palette colour at a flat level, so
- * the strip steps between colours rather than blending them. */
-#define GARLAND_STEP_MS 500
-#define GARLAND_COLOURS 5
+ * the strip steps between colours rather than blending them. The colours,
+ * their brightness and the step all come from Kconfig, because the case
+ * colour decides which hues survive and every case is different. */
+#define GARLAND_STEP_MS CONFIG_ZMK_STATUS_LEDS_GARLAND_STEP_MS
+/* How many colours the garland can hold. The palette arrives as a config
+ * string, so this is a bound on the array, not the number in use. */
+#define GARLAND_MAX_COLOURS 16
+#define GARLAND_COLOURS GARLAND_MAX_COLOURS
 /* Fully lit palette colours are too bright for five LEDs beside the keys, so
  * the garland runs at a fixed fraction of each colour. */
-#define GARLAND_BRT 45
+#define GARLAND_BRT CONFIG_ZMK_STATUS_LEDS_GARLAND_BRIGHTNESS
+
+/* The host tests compile this driver without Kconfig, and a board that does
+ * not set the values gets the same palette the turquoise case was tuned for:
+ * red, mint, blue, cyan, green. */
+#ifndef CONFIG_ZMK_STATUS_LEDS_GARLAND_COLOURS
+#define CONFIG_ZMK_STATUS_LEDS_GARLAND_COLOURS "FF0000,00FF80,0000FF,00FFFF,00FF00"
+#endif
+#ifndef CONFIG_ZMK_STATUS_LEDS_GARLAND_BRIGHTNESS
+#define CONFIG_ZMK_STATUS_LEDS_GARLAND_BRIGHTNESS 45
+#endif
+#ifndef CONFIG_ZMK_STATUS_LEDS_GARLAND_STEP_MS
+#define CONFIG_ZMK_STATUS_LEDS_GARLAND_STEP_MS 500
+#endif
 
 #define FLASH_MS 600
 #define BATTERY_FLASH_MS 1500
@@ -249,7 +267,7 @@ static void render_layer(void) {
  * between red and blue - the two colours it resembles least. That way no phase
  * ever puts mint beside cyan, and the step it changes from and to is red then
  * blue rather than a near-neighbour. */
-static const struct led_rgb garland_palette[GARLAND_COLOURS] = {
+static const struct led_rgb garland_default[] = {
     {.r = 0xFF, .g = 0x00, .b = 0x00}, /* red - dimmed by the case, still its own colour */
     {.r = 0x00, .g = 0xFF, .b = 0x80}, /* mint - green carrying half the blue of cyan */
     {.r = 0x00, .g = 0x00, .b = 0xFF}, /* blue */
@@ -257,10 +275,96 @@ static const struct led_rgb garland_palette[GARLAND_COLOURS] = {
     {.r = 0x00, .g = 0xFF, .b = 0x00}, /* green */
 };
 
+/* The palette in use. It starts as the built-in default above and is replaced
+ * by the colours in CONFIG_ZMK_STATUS_LEDS_GARLAND_COLOURS when that parses.
+ * Seeded rather than left empty: a frame must never divide by a zero count, and
+ * the count must match the entries actually filled here, not the array bound. */
+#define GARLAND_DEFAULT_COUNT 5
+static struct led_rgb garland_palette[GARLAND_MAX_COLOURS] = {
+    {.r = 0xFF, .g = 0x00, .b = 0x00},
+    {.r = 0x00, .g = 0xFF, .b = 0x80},
+    {.r = 0x00, .g = 0x00, .b = 0xFF},
+    {.r = 0x00, .g = 0xFF, .b = 0xFF},
+    {.r = 0x00, .g = 0xFF, .b = 0x00},
+};
+static size_t garland_count = GARLAND_DEFAULT_COUNT;
+
+static int hex_digit(char c) {
+    if (c >= '0' && c <= '9') {
+        return c - '0';
+    }
+    if (c >= 'a' && c <= 'f') {
+        return c - 'a' + 10;
+    }
+    if (c >= 'A' && c <= 'F') {
+        return c - 'A' + 10;
+    }
+    return -1;
+}
+
+/* Reads one RRGGBB triplet at s and stores it in out. Returns the number of
+ * characters consumed (6), or 0 when the text there is not a triplet. */
+static size_t parse_rgb(const char *s, struct led_rgb *out) {
+    int channels[3];
+    for (int i = 0; i < 3; i++) {
+        int high = hex_digit(s[i * 2]);
+        int low = hex_digit(s[i * 2 + 1]);
+        if (high < 0 || low < 0) {
+            return 0;
+        }
+        channels[i] = high * 16 + low;
+    }
+    *out = (struct led_rgb){.r = channels[0], .g = channels[1], .b = channels[2]};
+    return 6;
+}
+
+/* Splits a comma or space separated list of RRGGBB triplets into the palette.
+ * A list that is empty or longer than the array is rejected whole, so a typo
+ * in the config gives the default palette rather than a half-lit strip: the
+ * strip is the only indicator on the board. */
+static bool parse_palette(const char *text, size_t len) {
+    struct led_rgb parsed[GARLAND_MAX_COLOURS];
+    size_t used = 0;
+    size_t i = 0;
+
+    while (i < len) {
+        char c = text[i];
+        if (c == ',' || c == ' ' || c == '\t') {
+            i++;
+            continue;
+        }
+        if (used == GARLAND_MAX_COLOURS) {
+            return false;
+        }
+        size_t taken = parse_rgb(text + i, &parsed[used]);
+        if (taken == 0) {
+            return false;
+        }
+        used++;
+        i += taken;
+    }
+    if (used == 0) {
+        return false;
+    }
+    memcpy(garland_palette, parsed, used * sizeof(parsed[0]));
+    garland_count = used;
+    return true;
+}
+
+static void load_palette(void) {
+    memcpy(garland_palette, garland_default, sizeof(garland_default));
+    garland_count = sizeof(garland_default) / sizeof(garland_default[0]);
+    const char *configured = CONFIG_ZMK_STATUS_LEDS_GARLAND_COLOURS;
+    if (!parse_palette(configured, strlen(configured))) {
+        LOG_WRN("garland colours \"%s\" are not 1-%d RRGGBB values; using the default palette",
+                configured, GARLAND_MAX_COLOURS);
+    }
+}
+
 /* A palette colour at the garland's own brightness, so the group is festive
  * without being brighter than the keyboard it sits on. */
 static struct led_rgb garland_colour(uint32_t index) {
-    struct led_rgb colour = garland_palette[index % GARLAND_COLOURS];
+    struct led_rgb colour = garland_palette[index % garland_count];
     colour.r = scale(colour.r, GARLAND_BRT);
     colour.g = scale(colour.g, GARLAND_BRT);
     colour.b = scale(colour.b, GARLAND_BRT);
@@ -274,7 +378,7 @@ static void render_garland(int64_t now) {
         state.garland_last = now;
         /* The shift is kept in its own counter, bounded by the palette size,
          * so it cannot overflow however long the keyboard runs. */
-        state.garland_position = (state.garland_position + 1) % GARLAND_COLOURS;
+        state.garland_position = (state.garland_position + 1) % garland_count;
     }
 
     for (size_t i = 0; i < STRIP_LEN; i++) {
@@ -450,6 +554,7 @@ static int status_leds_init(void) {
 
     state.battery = zmk_battery_state_of_charge();
     state.profile = zmk_ble_active_profile_index();
+    load_palette();
     schedule_next_frame();
     return 0;
 }

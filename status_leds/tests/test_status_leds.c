@@ -819,8 +819,58 @@ static void test_garland_keeps_mint_away_from_its_lookalikes(void) {
     state.garland_last = saved_last;
 }
 
-static void test_garland_wraps_after_a_full_cycle(void) {
-    current_test = "the garland returns to its first pattern";
+/* The rendering wraps by wrapping the counter, so the invariant has to hold for
+ * the indices that wrap produces, not only for 0..4: an index at the top of the
+ * uint32_t range must still put mint between red and blue. */
+static void test_mint_order_holds_at_wrap_indices(void) {
+    current_test = "mint keeps its neighbours at the counter wrap";
+    struct led_rgb mint = {.r = 0x00, .g = 0xFF, .b = 0x80};
+    struct led_rgb cyan = {.r = 0x00, .g = 0xFF, .b = 0xFF};
+    struct led_rgb green = {.r = 0x00, .g = 0xFF, .b = 0x00};
+    struct led_rgb red = {.r = 0xFF, .g = 0x00, .b = 0x00};
+    struct led_rgb blue = {.r = 0x00, .g = 0x00, .b = 0xFF};
+
+    struct led_rgb mint_px = {.r = scale(mint.r, GARLAND_BRT),
+                              .g = scale(mint.g, GARLAND_BRT),
+                              .b = scale(mint.b, GARLAND_BRT)};
+    struct led_rgb cyan_px = {.r = scale(cyan.r, GARLAND_BRT),
+                              .g = scale(cyan.g, GARLAND_BRT),
+                              .b = scale(cyan.b, GARLAND_BRT)};
+    struct led_rgb green_px = {.r = scale(green.r, GARLAND_BRT),
+                               .g = scale(green.g, GARLAND_BRT),
+                               .b = scale(green.b, GARLAND_BRT)};
+    struct led_rgb red_px = {.r = scale(red.r, GARLAND_BRT),
+                             .g = scale(red.g, GARLAND_BRT),
+                             .b = scale(red.b, GARLAND_BRT)};
+    struct led_rgb blue_px = {.r = scale(blue.r, GARLAND_BRT),
+                              .g = scale(blue.g, GARLAND_BRT),
+                              .b = scale(blue.b, GARLAND_BRT)};
+
+    const uint32_t indices[] = {
+        0, GARLAND_COLOURS - 1, GARLAND_COLOURS, GARLAND_COLOURS + 1,
+        1000, 1000 + GARLAND_COLOURS,
+    };
+
+    for (size_t k = 0; k < sizeof(indices) / sizeof(indices[0]); k++) {
+        for (uint32_t i = 0; i < GARLAND_COLOURS; i++) {
+            uint32_t idx = indices[k] + i;
+            struct led_rgb c = garland_colour(idx);
+            if (!all_equal(c, mint_px)) {
+                continue;
+            }
+            struct led_rgb before = garland_colour(idx + GARLAND_COLOURS - 1);
+            struct led_rgb after = garland_colour(idx + 1);
+            CHECK(!all_equal(before, cyan_px) && !all_equal(after, cyan_px),
+                  "index %u put mint beside cyan", (unsigned)idx);
+            CHECK(!all_equal(before, green_px) && !all_equal(after, green_px),
+                  "index %u put mint beside green", (unsigned)idx);
+            CHECK(all_equal(before, red_px) && all_equal(after, blue_px),
+                  "index %u put mint between the wrong colours", (unsigned)idx);
+        }
+    }
+}
+
+static void test_garland_wraps_after_a_full_cycle(void) {    current_test = "the garland returns to its first pattern";
     state.mode = STATUS_GARLAND;
     state.garland = true;
     state.garland_position = 0;
@@ -1282,6 +1332,7 @@ int main(void) {
     test_garland_step_is_exactly_half_a_second();
     test_garland_palette_stays_distinct_after_dimming();
     test_garland_keeps_mint_away_from_its_lookalikes();
+    test_mint_order_holds_at_wrap_indices();
     test_garland_wraps_after_a_full_cycle();
     test_garland_key_toggles();
     test_garland_key_release_is_quiet();

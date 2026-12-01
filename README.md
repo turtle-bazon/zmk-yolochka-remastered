@@ -81,7 +81,3 @@ sh status_leds/tests/run.sh
 ```
 
 Host-side, no hardware needed. Covers every mask, blink count, battery band and mode fallback.
-
-## Build
-
-CI builds via `.github/workflows/`; locally it is a standard ZMK user-config build with the status driver from `zephyr/module.yml`.

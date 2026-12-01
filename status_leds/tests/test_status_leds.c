@@ -356,7 +356,7 @@ static void test_profile_flash_expires(void) {
     state.mode = STATUS_IDLE;
     state.garland = false;
     send_profile(2);
-    advance(FLASH_MS * 3);
+    advance(PROFILE_DURATION_MS);
     frame();
     CHECK(state.mode == STATUS_IDLE, "profile display did not expire");
 
@@ -745,7 +745,7 @@ static void test_garland_survives_status_flash(void) {
     CHECK(state.mode == STATUS_PROFILE, "profile flash did not interrupt the garland");
     frame();
 
-    advance(FLASH_MS * 3);
+    advance(PROFILE_DURATION_MS);
     frame();
     CHECK(state.mode == STATUS_GARLAND, "the garland was dropped by a status flash");
     CHECK(state.garland, "the garland switch was lost");
@@ -1355,16 +1355,37 @@ static void test_garland_wraps_after_a_full_cycle(void) {
  * the five LEDs are lit rather than by a colour that the case would swallow. */
 static void test_profile_position_table(void) {
     current_test = "the profile positions as shipped";
-    const uint8_t expect[PROFILE_DISPLAYS] = {0x01, 0x0C, 0x12, 0x1E, 0x1F};
+    const uint8_t expect[PROFILE_DISPLAYS] = {0x01, 0x0C, 0x13, 0x1E, 0x1F};
     for (uint8_t i = 0; i < PROFILE_DISPLAYS; i++) {
         CHECK(profile_led_mask[i] == expect[i], "profile %u has mask 0x%02x, expected 0x%02x", i,
               profile_led_mask[i], expect[i]);
     }
     CHECK(expect[0] == 0x01, "profile 1 is not LED 1");
     CHECK(expect[1] == 0x0C, "profile 2 is not LEDs 3 and 4");
-    CHECK(expect[2] == 0x12, "profile 3 is not LEDs 2 and 5");
+    CHECK(expect[2] == 0x13, "profile 3 is not LEDs 1, 2 and 5");
     CHECK(expect[3] == 0x1E, "profile 4 is not LEDs 2, 3, 4 and 5");
     CHECK(expect[4] == 0x1F, "profile 5 is not all five LEDs");
+}
+
+/* Profile 3 keeps the pair that reads best through the case and adds LED 1.
+ * Spelled out separately from the table so a future renumbering of the table
+ * cannot quietly drop the added LED. */
+static void test_profile_three_adds_led_one(void) {
+    current_test = "profile 3 lights LEDs 1, 2 and 5";
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+    send_profile(2);
+    state.blink_start = fake_now;
+    frame();
+    CHECK(frame_lit_count() == 3, "profile 3 lit %d LEDs, expected 3", frame_lit_count());
+    CHECK(stub_last_frame[0].b > 0, "profile 3 did not light LED 1 (0-based 0)");
+    CHECK(stub_last_frame[1].b > 0, "profile 3 did not light LED 2 (0-based 1)");
+    CHECK(stub_last_frame[2].r == 0 && stub_last_frame[2].g == 0 && stub_last_frame[2].b == 0,
+          "profile 3 wrongly lit LED 3 (0-based 2)");
+    CHECK(stub_last_frame[3].r == 0 && stub_last_frame[3].g == 0 && stub_last_frame[3].b == 0,
+          "profile 3 wrongly lit LED 4 (0-based 3)");
+    CHECK(stub_last_frame[4].b > 0, "profile 3 did not light LED 5 (0-based 4)");
+    state.mode = STATUS_IDLE;
 }
 
 /* Every profile display is the same blue. */
@@ -1431,6 +1452,52 @@ static void test_bt_clear_double_blinks(void) {
     CHECK(lit == 2, "bt_clear lit %d LEDs for profile 2, expected 2", lit);
     CHECK(stub_last_frame[2].b > 0 && stub_last_frame[3].b > 0,
           "bt_clear did not light LEDs 3 and 4 (0-based 2 and 3)");
+    CHECK(stub_last_frame[0].r == 0 && stub_last_frame[0].g == 0 && stub_last_frame[0].b == 0,
+          "bt_clear lit LED 1 (0-based 0), which is not part of profile 2");
+}
+
+/* Selecting a profile blinks its LEDs twice at 0.1 s on, 0.1 s off, exactly
+ * like clearing the current one: the position says which profile, the count
+ * says that something was selected or cleared at all. */
+static void test_profile_select_blinks_twice(void) {
+    current_test = "selecting a profile blinks twice";
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+    send_profile(0);
+    int64_t start = state.blink_start;
+    int pulses = 0;
+    bool was_lit = false;
+    for (int64_t t = 0; t < PROFILE_DURATION_MS; t += FRAME_INTERVAL_MS) {
+        fake_now = start + t;
+        frame();
+        bool lit = frame_lit_count() > 0;
+        if (lit && !was_lit) {
+            pulses++;
+        }
+        was_lit = lit;
+    }
+    CHECK(pulses == PROFILE_SELECT_BLINKS, "selecting a profile blinked %d times, expected %d",
+          pulses, PROFILE_SELECT_BLINKS);
+    CHECK(PROFILE_SELECT_BLINKS == 2, "selecting a profile blinks %d times, not twice",
+          PROFILE_SELECT_BLINKS);
+    CHECK(PROFILE_DURATION_MS == 400, "the profile display lasts %d ms, not two 0.1 s pulses",
+          PROFILE_DURATION_MS);
+}
+
+/* The profile display ends on a dark half pulse, so the strip does not stay
+ * lit after the count is over. */
+static void test_profile_display_ends_dark(void) {
+    current_test = "the profile display ends dark";
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+    send_profile(1);
+    fake_now = state.blink_start + PROFILE_DURATION_MS - 1;
+    frame();
+    CHECK(frame_lit_count() == 0, "the profile display was still lit %d ms in, at the end",
+          PROFILE_DURATION_MS - 1);
+    fake_now = state.blink_start + PROFILE_BLINK_MS / 2;
+    frame();
+    CHECK(frame_lit_count() > 0, "the profile display was dark during its first pulse");
 }
 
 static void test_bt_clear_all_four_blinks(void) {
@@ -2620,6 +2687,9 @@ int main(void) {
     test_profile_flash_expires();
     test_profile_positions_differ();
     test_profile_position_table();
+    test_profile_three_adds_led_one();
+    test_profile_select_blinks_twice();
+    test_profile_display_ends_dark();
     test_profile_display_is_blue();
     test_bt_clear_double_blinks();
     test_bt_clear_all_four_blinks();

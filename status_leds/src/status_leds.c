@@ -127,12 +127,15 @@ enum status_mode {
     STATUS_GLOW,
 };
 
-/* The two clear reports are counted in 0.1 s pulses, so their length follows
- * from the counts rather than from a fixed flash. */
+/* Profile reports are counted in 0.1 s pulses: the eye counts the pulses
+ * rather than timing a window. Selecting a profile and clearing the current
+ * one both blink twice, and clearing every profile blinks four times so the
+ * two cannot be mistaken for each other. */
+#define PROFILE_SELECT_BLINKS 2
 #define PROFILE_CLEAR_BLINKS 2
 #define CLEAR_ALL_BLINKS 4
 #define PROFILE_BLINK_MS 100
-#define PROFILE_DISPLAY_BLINKS (FLASH_MS * 3 / (2 * PROFILE_BLINK_MS))
+#define PROFILE_DURATION_MS (2 * PROFILE_BLINK_MS * PROFILE_SELECT_BLINKS)
 #define CLEAR_DURATION_MS (2 * PROFILE_BLINK_MS * PROFILE_CLEAR_BLINKS)
 #define CLEAR_ALL_DURATION_MS (2 * PROFILE_BLINK_MS * CLEAR_ALL_BLINKS)
 
@@ -225,7 +228,7 @@ static void show(void) {
 static const uint8_t profile_led_mask[] = {
     0x01, /* profile 1: LED 1 */
     0x0c, /* profile 2: LEDs 3 and 4 */
-    0x12, /* profile 3: LEDs 2 and 5 */
+    0x13, /* profile 3: LEDs 1, 2 and 5 */
     0x1e, /* profile 4: LEDs 2, 3, 4 and 5 */
     0x1f, /* profile 5: all five */
 };
@@ -601,13 +604,13 @@ static void render(int64_t now) {
     case STATUS_PROFILE:
     case STATUS_PROFILE_CLEAR:
     case STATUS_CLEAR_ALL: {
-        /* All blue, told apart by which LEDs. The profile display blinks 0.1 s
-         * on, 0.1 s off; a clear blinks the positions twice, and BT_CLR_ALL
-         * all five four times, so the count reads. */
+        /* All blue, told apart by which LEDs. Selecting a profile blinks those
+         * LEDs twice and clearing the current one twice, while BT_CLR_ALL
+         * blinks all five four times, so the count says which happened. */
         bool lit;
         uint8_t leds = state.mode == STATUS_CLEAR_ALL ? (uint8_t)0x1F : profile_leds(state.profile);
         if (state.mode == STATUS_PROFILE) {
-            lit = profile_blink_on(now - state.blink_start, PROFILE_DISPLAY_BLINKS);
+            lit = profile_blink_on(now - state.blink_start, PROFILE_SELECT_BLINKS);
         } else if (state.mode == STATUS_PROFILE_CLEAR) {
             lit = profile_blink_on(now - state.blink_start, PROFILE_CLEAR_BLINKS);
         } else {
@@ -655,7 +658,7 @@ static int status_led_listener(const zmk_event_t *eh) {
         as_zmk_ble_active_profile_changed(eh);
     if (profile != NULL) {
         state.profile = profile->index;
-        start_mode(STATUS_PROFILE, FLASH_MS * 3);
+        start_mode(STATUS_PROFILE, PROFILE_DURATION_MS);
         return ZMK_EV_EVENT_BUBBLE;
     }
 
@@ -809,7 +812,7 @@ int zmk_status_leds_show_profile(void) {
      * profile event: if that event was missed, the key would show a stale
      * profile. The battery key reads its level the same way. */
     state.profile = zmk_ble_active_profile_index();
-    start_mode(STATUS_PROFILE, FLASH_MS * 3);
+    start_mode(STATUS_PROFILE, PROFILE_DURATION_MS);
     schedule_next_frame();
     return 0;
 }

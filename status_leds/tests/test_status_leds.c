@@ -1307,6 +1307,58 @@ static void test_garland_wraps_after_a_full_cycle(void) {
     zmk_status_leds_toggle_garland();
 }
 
+/* The profile display fills the whole strip with one colour. That is what
+ * tells it apart from the battery bar, which lights only some of the LEDs. */
+static void test_profile_fills_the_strip(void) {
+    current_test = "the profile display fills the strip";
+    state.garland = false;
+    state.mode = STATUS_IDLE;
+    send_profile(1);
+
+    struct led_rgb want = profile_colour(1);
+    bool saw_full = false;
+    for (int i = 0; i < 12 && !saw_full; i++) {
+        frame();
+        saw_full = true;
+        for (size_t led = 0; led < STRIP_LENGTH; led++) {
+            if (!all_equal(stub_last_frame[led], want)) {
+                saw_full = false;
+                break;
+            }
+        }
+    }
+    CHECK(saw_full, "the profile display never put the profile colour on every LED");
+    if (saw_full) {
+        CHECK(frame_lit_count() == (int)STRIP_LENGTH, "the lit profile frame showed %d of %zu LEDs",
+              frame_lit_count(), (size_t)STRIP_LENGTH);
+    }
+
+    /* An inactive profile must not be shown: the colour has to follow the
+     * event, not the default. */
+    state.mode = STATUS_IDLE;
+    send_profile(3);
+    CHECK(all_equal(profile_colour(3), (struct led_rgb){.r = 0x40, .g = 0x00, .b = 0x40}),
+          "profile 3 is no longer magenta");
+}
+
+/* The colour table as shipped, so a change to it cannot pass unnoticed. */
+static void test_profile_colour_table(void) {
+    current_test = "the profile colours as shipped";
+    struct led_rgb expect[4] = {
+        {.r = 0x40, .g = 0x00, .b = 0x00},
+        {.r = 0x00, .g = 0x40, .b = 0x00},
+        {.r = 0x00, .g = 0x00, .b = 0x40},
+        {.r = 0x40, .g = 0x00, .b = 0x40},
+    };
+    for (uint8_t i = 0; i < 4; i++) {
+        CHECK(all_equal(profile_colour(i), expect[i]), "profile %u is not its shipped colour", i);
+    }
+    CHECK(all_equal(profile_colour(4), (struct led_rgb){.r = 0x40, .g = 0x40, .b = 0x00}),
+          "profile 4 is not the yellow fallback");
+    CHECK(all_equal(profile_colour(9), profile_colour(4)),
+          "an out-of-range profile does not fall back to the same colour as profile 4");
+}
+
 static void test_profile_index_out_of_range(void) {
     current_test = "a profile the firmware never uses still colours";
     /* ZMK has five profiles today, but the index comes from an event and the
@@ -2478,6 +2530,8 @@ int main(void) {
     test_percent_above_100_holds();
     test_scale_never_overflows_a_channel();
     test_scale_with_empty_and_full_input();
+    test_profile_fills_the_strip();
+    test_profile_colour_table();
     test_profile_index_out_of_range();
     test_strip_length_matches_the_hardware();
     test_garland_lights_every_led();

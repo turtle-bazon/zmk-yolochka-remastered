@@ -7,9 +7,11 @@
 /*
  * The status LED group is five extra WS2812 LEDs on their own data line, two
  * above the keys and three below. They stay dark when nothing is happening and
- * flash to report the active Bluetooth profile, the battery level and the
- * active layer, then go dark again. The garland mode steps a palette of solid
- * colours along the group, for a Christmas tree look.
+ * flash to report the active Bluetooth profile and the battery level, then go
+ * dark again. The held layers are different: each one lights its own pair of
+ * LEDs for as long as it is held, so letting go of a momentary layer and
+ * pressing it again shows the same thing both times. The garland mode steps a
+ * palette of solid colours along the group, for a Christmas tree look.
  */
 
 #include <zephyr/device.h>
@@ -129,7 +131,6 @@ static struct {
     uint8_t profile;
     uint8_t battery;
     bool battery_seen;
-    uint8_t layer;
     bool garland;
     uint32_t garland_position;
     int64_t garland_last;
@@ -261,19 +262,53 @@ static void render_battery(void) {
     }
 }
 
-/* The active layer is shown as a count of lit LEDs: amber below the top
- * layer, cyan for it. */
-static void render_layer(void) {
-    struct led_rgb colour = {.r = 0x40, .g = scale(0x40, 60), .b = 0x00};
-    size_t lit = state.layer + 1;
-
-    if (state.layer >= 5) {
-        colour = (struct led_rgb){.r = 0x00, .g = 0x40, .b = 0x40};
+/* The highest layer held right now, or 0 for none. Layers above the control
+ * one are ignored: they are not part of this keymap's held set. */
+static uint8_t held_layer(void) {
+    for (uint8_t layer = 4; layer >= 1; layer--) {
+        if (zmk_keymap_layer_active(layer)) {
+            return layer;
+        }
     }
+    return 0;
+}
 
+/* Each held layer lights its own set of status LEDs, two above the keys and
+ * three below: layer 1 the second and fifth, layer 2 the second, layer 3 the
+ * fifth, layer 4 the third and fourth. Layer 1 is exactly layers 2 and 3
+ * together, so holding both shows the same LEDs as the one that combines them.
+ * Every held layer contributes, so a lower layer adds its LEDs to a higher one
+ * rather than being hidden by it.
+ *
+ * Layer 5 is the control layer, which hands the group to the glow instead, so
+ * it has no entry: 0 means the default layer, which is never drawn. */
+static const uint8_t layer_led_mask[] = {
+    [1] = (1 << 1) | (1 << 4),
+    [2] = 1 << 1,
+    [3] = 1 << 4,
+    [4] = (1 << 2) | (1 << 3),
+};
+
+/* One colour for every held layer: the position of the lit LEDs is the signal,
+ * and a second colour would only compete with the amber the board already
+ * shows dim green through its case. */
+static struct led_rgb layer_colour(void) {
+    return (struct led_rgb){.r = 0x40, .g = scale(0x40, 60), .b = 0x00};
+}
+
+static void render_layer(void) {
     fill((struct led_rgb){0});
-    for (size_t i = 0; i < lit && i < STRIP_LEN; i++) {
-        pixels[i] = colour;
+    struct led_rgb colour = layer_colour();
+
+    for (uint8_t layer = 1; layer < sizeof(layer_led_mask); layer++) {
+        if (!zmk_keymap_layer_active(layer)) {
+            continue;
+        }
+        for (size_t led = 0; led < STRIP_LEN; led++) {
+            if (layer_led_mask[layer] & (1 << led)) {
+                pixels[led] = colour;
+            }
+        }
     }
 }
 
@@ -455,10 +490,16 @@ static void render_glow(int64_t now) {
 
 /* The mode the group falls back to when nothing is being reported: a garland
  * toggle confirmation while it lasts, then the glow while the control layer is
- * held, otherwise the garland if it is on, else dark. */
+ * held, then the LEDs of any held layer, otherwise the garland if it is on,
+ * else dark. A held layer outranks the garland because it is a key the user is
+ * pressing right now; the glow still outranks it, as the control layer is
+ * where the garland is toggled from. */
 static enum status_mode base_mode(void) {
     if (zmk_keymap_layer_active(CONTROL_LAYER)) {
         return STATUS_GLOW;
+    }
+    if (held_layer() != 0) {
+        return STATUS_LAYER;
     }
     return state.garland ? STATUS_GARLAND : STATUS_IDLE;
 }
@@ -468,7 +509,8 @@ static void render(int64_t now) {
      * not a status display the user just asked for. Below 20% one red LED
      * blinks; below 10% it blinks twice as an answer that this is urgent. */
     enum status_mode base = base_mode();
-    if ((base == STATUS_GARLAND || base == STATUS_GLOW || base == STATUS_IDLE) &&
+    if ((base == STATUS_GARLAND || base == STATUS_GLOW || base == STATUS_IDLE ||
+         base == STATUS_LAYER) &&
         state.battery_seen && state.battery < LOW_BATTERY_PERCENT) {
         bool critical = state.battery < CRITICAL_BATTERY_PERCENT;
         int64_t period = critical ? CRITICAL_BATTERY_BLINK_PERIOD_MS : LOW_BATTERY_BLINK_PERIOD_MS;
@@ -498,8 +540,8 @@ static void render(int64_t now) {
      * layer glow is showing, so the change would otherwise be invisible. The
      * confirmation plays in place of the decoration for a moment, without
      * changing which mode the group is actually in. */
-    bool base_showing =
-        state.mode == STATUS_GARLAND || state.mode == STATUS_GLOW || state.mode == STATUS_IDLE;
+    bool base_showing = state.mode == STATUS_GARLAND || state.mode == STATUS_GLOW ||
+                        state.mode == STATUS_IDLE || state.mode == STATUS_LAYER;
     if (base_showing && now < state.confirm_until && state.confirm_until - now <= CONFIRM_MS) {
         if (state.confirm_mode == STATUS_GARLAND) {
             render_garland(now);
@@ -516,11 +558,11 @@ static void render(int64_t now) {
     case STATUS_GLOW:
         render_glow(now);
         break;
-    case STATUS_BATTERY:
-        render_battery();
-        break;
     case STATUS_LAYER:
         render_layer();
+        break;
+    case STATUS_BATTERY:
+        render_battery();
         break;
     case STATUS_PROFILE: {
         bool on = (now / (FLASH_MS / 2)) % 2 == 0;
@@ -540,14 +582,16 @@ static void start_mode(enum status_mode mode, int64_t duration_ms) {
 }
 
 static void expire_mode(int64_t now) {
-    if (state.mode == STATUS_IDLE || state.mode == STATUS_GARLAND || state.mode == STATUS_GLOW) {
+    if (state.mode == STATUS_IDLE || state.mode == STATUS_GARLAND || state.mode == STATUS_GLOW ||
+        state.mode == STATUS_LAYER) {
         return;
     }
     if (now < state.mode_until) {
         return;
     }
-    /* A status flash interrupts the glow or the garland, but must not switch
-     * either off, so the group returns to whatever it was on. */
+    /* A status flash interrupts the glow, the garland or a held layer's LEDs,
+     * but must not switch any of them off, so the group returns to whatever it
+     * was on. */
     state.mode = base_mode();
 }
 
@@ -577,22 +621,17 @@ static int status_led_listener(const zmk_event_t *eh) {
 
     const struct zmk_layer_state_changed *layer = as_zmk_layer_state_changed(eh);
     if (layer != NULL) {
-        /* The control layer is held, not toggled, so the glow follows the
-         * event either way: pressed starts it, released ends it. */
-        if (layer->layer == CONTROL_LAYER) {
-            if (layer->state) {
-                state.glow_start = k_uptime_get();
-            }
-            if (state.mode == STATUS_GLOW || state.mode == STATUS_IDLE ||
-                state.mode == STATUS_GARLAND) {
-                state.mode = base_mode();
-                schedule_next_frame();
-            }
-            return ZMK_EV_EVENT_BUBBLE;
+        /* The hold layers are drawn for as long as they are held, so the event
+         * only says when to redraw. The control layer is held too, but starts
+         * the glow, which is timed from the press. */
+        if (layer->layer == CONTROL_LAYER && layer->state) {
+            state.glow_start = k_uptime_get();
         }
-        if (layer->state && layer->layer != state.layer) {
-            state.layer = layer->layer;
-            start_mode(STATUS_LAYER, FLASH_MS);
+        bool base_showing = state.mode == STATUS_GLOW || state.mode == STATUS_IDLE ||
+                            state.mode == STATUS_GARLAND || state.mode == STATUS_LAYER;
+        if (base_showing) {
+            state.mode = base_mode();
+            schedule_next_frame();
         }
         return ZMK_EV_EVENT_BUBBLE;
     }
@@ -688,10 +727,9 @@ int zmk_status_leds_toggle_garland(void) {
     }
     /* While the control layer is held the group is showing the glow, so the
      * toggle must not change that: the confirmation is a render overlay and the
-     * garland only takes over once the layer is released. */
-    state.mode = zmk_keymap_layer_active(CONTROL_LAYER)
-                     ? STATUS_GLOW
-                     : (state.garland ? STATUS_GARLAND : STATUS_IDLE);
+     * garland only takes over once the layer is released. A held hold-layer
+     * keeps its own LEDs, so the mode is whatever the base says now. */
+    state.mode = base_mode();
     save_garland();
     schedule_next_frame();
     return 0;

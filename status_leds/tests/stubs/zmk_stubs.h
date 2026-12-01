@@ -170,13 +170,13 @@ const struct zmk_battery_state_changed *as_zmk_battery_state_changed(const zmk_e
 const struct zmk_ble_active_profile_changed *as_zmk_ble_active_profile_changed(const zmk_event_t *eh);
 const struct zmk_layer_state_changed *as_zmk_layer_state_changed(const zmk_event_t *eh);
 
-/* Which layer the fake keymap says is held. Tests set it; the driver only reads
- * it through zmk_keymap_layer_active(), as it does on hardware. */
-extern bool stub_layer_active;
+/* Which layers the fake keymap says are held. Tests set a bit per layer; the
+ * driver only reads them through zmk_keymap_layer_active(), as it does on
+ * hardware, where several layers are active at once while a hold key is down. */
+extern uint32_t stub_layer_mask;
 
 static inline bool zmk_keymap_layer_active(uint8_t layer) {
-    (void)layer;
-    return stub_layer_active;
+    return layer < 32 && (stub_layer_mask & (1u << layer)) != 0;
 }
 
 /* --- ZMK APIs ----------------------------------------------------------- */

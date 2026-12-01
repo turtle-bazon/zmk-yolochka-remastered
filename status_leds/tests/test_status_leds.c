@@ -19,7 +19,7 @@
 /* --- stubs -------------------------------------------------------------- */
 
 struct device stub_strip_device = {0};
-bool stub_layer_active = false;
+uint32_t stub_layer_mask = 0;
 struct led_rgb stub_last_frame[STRIP_LENGTH];
 int stub_update_calls = 0;
 bool stub_strip_ready = true;
@@ -396,98 +396,148 @@ static void test_battery_unchanged_does_not_flash(void) {
 }
 
 static void test_layer_count(void) {
-    current_test = "layer shown as a count";
+    current_test = "the held layers light their own LEDs";
+    /* The board numbers the five LEDs 1 to 5, so the table is in those terms:
+     * layer 1 shows 2 and 5, layer 2 only 2, layer 3 only 5, layer 4 shows 3
+     * and 4. Nothing is drawn by a timed flash: the LEDs stay on as long as
+     * the layer is held. */
+    static const struct {
+        uint8_t layer;
+        bool lit[5];
+    } cases[] = {
+        {1, {false, true, false, false, true}},
+        {2, {false, true, false, false, false}},
+        {3, {false, false, false, false, true}},
+        {4, {false, false, true, true, false}},
+    };
+
     state.mode = STATUS_IDLE;
     state.garland = false;
 
-    /* Each layer must be a change from the one before: the driver starts on
-     * layer 0 and ignores a repeat of the layer it is already showing. */
-    const uint8_t order[] = {1, 0, 2, 3, 4};
-    for (size_t i = 0; i < sizeof(order); i++) {
-        uint8_t layer = order[i];
-        send_layer(layer);
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        stub_layer_mask = 1u << cases[i].layer;
+        send_layer(cases[i].layer);
         frame();
-        CHECK(frame_lit_count() == layer + 1, "layer %u lit %d LEDs, expected %u", layer,
-              frame_lit_count(), layer + 1);
-        state.mode = STATUS_IDLE;
+        CHECK(state.mode == STATUS_LAYER, "layer %u was not drawn at all", cases[i].layer);
+        for (size_t led = 0; led < 5; led++) {
+            bool lit = !all_equal(stub_last_frame[led], (struct led_rgb){0});
+            CHECK(lit == cases[i].lit[led], "layer %u: board LED %u is %s, expected %s",
+                  (unsigned)cases[i].layer, (unsigned)(led + 1), lit ? "lit" : "dark",
+                  cases[i].lit[led] ? "lit" : "dark");
+        }
     }
+
+    stub_layer_mask = 0;
+    send_layer_state(4, false);
+    frame();
+    CHECK(frame_all_dark(), "letting go of the layer left its LEDs on");
 }
 
-static void test_layer_repeat_ignored(void) {
-    current_test = "same layer again is ignored";
+static void test_layer_stays_on_while_held(void) {
+    current_test = "the layer LEDs stay on while the key is held";
+    /* The old display was a 600 ms flash, so holding a key and looking again a
+     * moment later showed nothing. The pattern must not expire. */
     state.mode = STATUS_IDLE;
     state.garland = false;
+    stub_layer_mask = 1u << 2;
     send_layer(2);
     frame();
-    state.mode = STATUS_IDLE;
+    CHECK(!frame_all_dark(), "the held layer was dark at once");
 
-    send_layer(2);
-    CHECK(state.mode == STATUS_IDLE, "re-selecting the same layer started a flash");
+    for (fake_now += 400; fake_now < 5000; fake_now += 400) {
+        frame();
+        CHECK(!frame_all_dark(), "the held layer went dark after %lld ms", (long long)fake_now);
+        CHECK(state.mode == STATUS_LAYER, "the held layer stopped being drawn");
+    }
+
+    stub_layer_mask = 0;
+    frame();
+    CHECK(frame_all_dark(), "the layer LEDs stayed on after the key was released");
+}
+
+static void test_layer_twice_still_shows(void) {
+    current_test = "pressing the same layer again shows it again";
+    /* Reported from the board: with &mo, a second press of the same key showed
+     * nothing because the display deduplicated against the last layer shown.
+     * With the LEDs tied to the held layer there is nothing to deduplicate. */
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+    stub_layer_mask = 1u << 3;
+    send_layer(3);
+    frame();
+    CHECK(!all_equal(stub_last_frame[4], (struct led_rgb){0}), "layer 3 did not light LED 5");
+
+    send_layer_state(3, false);
+    stub_layer_mask = 0;
+    frame();
+    CHECK(frame_all_dark(), "layer 3 stayed lit after release");
+
+    stub_layer_mask = 1u << 3;
+    send_layer(3);
+    frame();
+    CHECK(!all_equal(stub_last_frame[4], (struct led_rgb){0}), "the second press showed nothing");
 }
 
 static void test_layer_colours(void) {
-    current_test = "the layer colours as shipped";
-    /* Two colours only: amber below the control layer, cyan for it and above.
-     * Pinned exactly because the case decides what an amber mix looks like,
-     * so the value that is sent must be the one that was tuned on the board. */
+    current_test = "the held layer colours as shipped";
+    /* -std=c11, no compound literals with designated fields are needed here. */
     struct led_rgb amber = {.r = 0x40, .g = scale(0x40, 60), .b = 0x00};
-    struct led_rgb cyan = {.r = 0x00, .g = 0x40, .b = 0x40};
-
     state.mode = STATUS_IDLE;
     state.garland = false;
-    state.layer = 0;
 
-    send_layer(4);
+    stub_layer_mask = 1u << 1;
+    send_layer(1);
     frame();
-    CHECK(all_equal(stub_last_frame[0], amber), "layer 4 was not amber");
-    state.mode = STATUS_IDLE;
+    CHECK(all_equal(stub_last_frame[1], amber), "board LED 2 was not the layer colour");
+    CHECK(all_equal(stub_last_frame[4], amber), "board LED 5 was not the layer colour");
 
-    send_layer(5);
-    CHECK(state.mode != STATUS_LAYER, "the control layer drew a layer count");
-    state.mode = STATUS_IDLE;
-
-    send_layer(6);
+    stub_layer_mask = 0;
+    send_layer_state(1, false);
     frame();
-    CHECK(all_equal(stub_last_frame[0], cyan), "a layer above the control one was not cyan");
-    state.mode = STATUS_IDLE;
+    CHECK(frame_all_dark(), "the layer colour stayed after release");
 }
 
-static void test_layer_release_is_ignored(void) {
-    current_test = "releasing a layer leaves the count alone";
-    /* The driver remembers the last layer activated. Letting go must not
-     * redraw a lower count, because a momentary hold is released on almost
-     * every keystroke and the display would flicker between counts. */
+static void test_layer_and_glow_together(void) {
+    current_test = "the control layer outranks a held layer";
+    /* The garland is toggled from the control layer, so that layer is held at
+     * the same time as a hold layer is possible; it must win, because the
+     * glow is what tells the user the control layer is up. */
     state.mode = STATUS_IDLE;
     state.garland = false;
-    state.layer = 0;
-
-    send_layer(3);
+    stub_layer_mask = (1u << 2) | (1u << 5);
+    state.glow_start = fake_now;
+    send_layer(5);
     frame();
-    CHECK(frame_lit_count() == 4, "layer 3 lit %d LEDs, expected 4", frame_lit_count());
-    state.mode = STATUS_IDLE;
+    CHECK(state.mode == STATUS_GLOW, "a held layer overrode the control layer glow");
 
-    send_layer_state(3, false);
-    CHECK(state.mode == STATUS_IDLE, "releasing a layer started a flash");
+    send_layer_state(5, false);
+    stub_layer_mask = 1u << 2;
+    state.mode = base_mode();
     frame();
-    CHECK(frame_all_dark(), "releasing a layer redrew the strip");
-    CHECK(state.layer == 3, "releasing a layer forgot it");
-    CHECK(all_equal(stub_last_frame[0], (struct led_rgb){0}), "the released layer drew a pixel");
-    state.mode = STATUS_IDLE;
+    CHECK(state.mode == STATUS_LAYER, "the held layer did not come back after the glow");
+    CHECK(!all_equal(stub_last_frame[1], (struct led_rgb){0}), "layer 2's LED was not drawn");
 
-    /* Releasing a layer that was not the one being shown is the case that
-     * tells a guarded release from an unguarded one: with two layers held,
-     * letting go of the older must not redraw its count. */
-    send_layer(4);
+    stub_layer_mask = 0;
+    state.mode = base_mode();
     frame();
-    CHECK(frame_lit_count() == 5, "layer 4 lit %d LEDs, expected 5", frame_lit_count());
-    state.mode = STATUS_IDLE;
+    CHECK(frame_all_dark(), "the layers stayed lit after everything was released");
+}
 
-    send_layer_state(2, false);
-    CHECK(state.mode == STATUS_IDLE, "releasing an older layer started a flash");
-    frame();
-    CHECK(frame_all_dark(), "releasing an older layer redrew the strip");
-    CHECK(state.layer == 4, "releasing an older layer forgot the current one");
+static void test_layer_two_held(void) {
+    current_test = "two held layers both show";
+    /* &mo 1 and &mo 4 can be held together. They share no LED, so both pairs
+     * must appear; a renderer that drew only the highest layer would leave
+     * layer 1's LEDs dark. */
     state.mode = STATUS_IDLE;
+    state.garland = false;
+    stub_layer_mask = (1u << 1) | (1u << 4);
+    send_layer(1);
+    frame();
+    CHECK(!all_equal(stub_last_frame[1], (struct led_rgb){0}), "layer 1's first LED is dark");
+    CHECK(!all_equal(stub_last_frame[4], (struct led_rgb){0}), "layer 1's second LED is dark");
+    CHECK(!all_equal(stub_last_frame[2], (struct led_rgb){0}), "layer 4's first LED is dark");
+    CHECK(all_equal(stub_last_frame[0], (struct led_rgb){0}), "an LED no held layer owns is lit");
+    stub_layer_mask = 0;
 }
 
 static void test_garland_toggles(void) {
@@ -697,21 +747,24 @@ static void test_garland_survives_counter_wrap(void) {
 }
 
 static void test_layer_beyond_the_strip(void) {
-    current_test = "a layer past the last LED";
-    /* ZMK's layer count is not bounded by the five status LEDs; a higher
-     * layer must light the whole strip, not run off the end of it. */
+    current_test = "a layer with no pattern draws nothing";
+    /* Only the four hold layers have a pattern. A higher layer, or a plain
+     * &to, must not run off the end of the table or light anything. */
     state.mode = STATUS_IDLE;
     state.garland = false;
-    state.layer = 0;
-    send_layer(9);
-    frame();
-    CHECK(frame_lit_count() == 5, "layer 9 lit %d LEDs, expected the whole strip",
-          frame_lit_count());
 
-    send_layer(5);
+    stub_layer_mask = 1u << 9;
     frame();
-    CHECK(frame_lit_count() == 5, "layer 5 lit %d LEDs, expected the whole strip",
-          frame_lit_count());
+    CHECK(frame_all_dark(), "layer 9 lit %d LEDs, expected nothing", frame_lit_count());
+
+    stub_layer_mask = 1u << 5;
+    frame();
+    CHECK(state.mode == STATUS_GLOW || frame_all_dark(),
+          "the control layer drew a bottom-layer pattern");
+
+    stub_layer_mask = 0;
+    frame();
+    CHECK(frame_all_dark(), "layer 0 left LEDs lit");
 }
 
 static void test_percent_above_100_holds(void) {
@@ -1567,18 +1620,25 @@ static void test_bt_status_at_extremes(void) {
 }
 
 static void test_layer_while_garland_resumes(void) {
-    current_test = "a layer change during the garland resumes it";
-    state.garland = true;
+    current_test = "a held layer covers the garland and release brings it back";
     state.mode = STATUS_IDLE;
+    state.garland = true;
+    stub_layer_mask = 1u << 3;
     send_layer(3);
-    CHECK(state.mode == STATUS_LAYER, "the layer change did not take over the strip");
-    /* Sample over a whole blink: the layer display blinks. */
-    CHECK(model_lights_at_some_point(), "the layer display never lit the strip");
-    fake_now = state.mode_until + FRAME_INTERVAL_MS;
     frame();
-    CHECK(state.mode == STATUS_GARLAND, "the layer display did not expire back to the garland");
-    CHECK(state.garland, "the garland was switched off by the layer change");
-    CHECK(zmk_status_leds_garland_active(), "the garland did not resume after the layer change");
+    CHECK(state.mode == STATUS_LAYER, "the layer change did not take over the strip");
+    CHECK(model_lights_at_some_point(), "the layer display never lit the strip");
+    /* The LEDs stay on for as long as the layer is held: no expiry. */
+    fake_now += 5000;
+    frame();
+    CHECK(state.mode == STATUS_LAYER, "a held layer stopped being shown on its own");
+    CHECK(state.garland, "the layer display switched the garland off");
+    /* Releasing it hands the strip back. */
+    stub_layer_mask = 0;
+    send_layer_state(3, false);
+    frame();
+    CHECK(state.mode == STATUS_GARLAND, "the garland did not come back after the release");
+    CHECK(zmk_status_leds_garland_active(), "the garland did not resume after the release");
 }
 
 static void test_glow_while_control_layer_held(void) {
@@ -1587,7 +1647,7 @@ static void test_glow_while_control_layer_held(void) {
     state.garland = false;
     state.confirm_until = 0;
     fake_now = 100000;
-    stub_layer_active = true;
+    stub_layer_mask = 1u << 5;
     state.mode = STATUS_GLOW;
     state.glow_start = fake_now;
     frame();
@@ -1606,7 +1666,7 @@ static void test_glow_while_control_layer_held(void) {
         }
     }
     CHECK(moved, "the glow did not change colour over time");
-    stub_layer_active = false;
+    stub_layer_mask = 0;
 }
 
 /* The glow has to be timed from the press, not from clock zero: a press that
@@ -1620,7 +1680,7 @@ static void test_glow_starts_from_the_press(void) {
     state.glow_start = 0;
     fake_now = 500000;
 
-    stub_layer_active = true;
+    stub_layer_mask = 1u << 5;
     send_layer(5);
 
     struct led_rgb at_press[STRIP_LEN];
@@ -1640,7 +1700,7 @@ static void test_glow_starts_from_the_press(void) {
     CHECK(drifted, "the glow did not advance from the press");
     CHECK(state.glow_start == 500000, "the glow was not timed from the press");
 
-    stub_layer_active = false;
+    stub_layer_mask = 0;
     send_layer_state(5, false);
     CHECK(base_mode() != STATUS_GLOW, "the glow outlived the control layer");
 }
@@ -1650,11 +1710,11 @@ static void test_control_layer_event_starts_the_glow(void) {
     state.mode = STATUS_IDLE;
     state.garland = false;
     state.confirm_until = 0;
-    stub_layer_active = true;
+    stub_layer_mask = 1u << 5;
     send_layer(5);
     CHECK(state.mode == STATUS_GLOW, "the control layer did not start the glow");
 
-    stub_layer_active = false;
+    stub_layer_mask = 0;
     send_layer(5);
     CHECK(state.mode == STATUS_IDLE, "releasing the control layer did not end the glow");
 }
@@ -1668,7 +1728,7 @@ static void test_glow_shows_one_colour(void) {
     state.garland = false;
     state.confirm_until = 0;
     fake_now = 100000;
-    stub_layer_active = true;
+    stub_layer_mask = 1u << 5;
     state.glow_start = fake_now;
     frame();
 
@@ -1676,7 +1736,7 @@ static void test_glow_shows_one_colour(void) {
     for (size_t i = 1; i < STRIP_LEN; i++) {
         CHECK(all_equal(pixels[i], pixels[0]), "LED %zu differs from LED 0, so the glow is spread over the strip", i);
     }
-    stub_layer_active = false;
+    stub_layer_mask = 0;
 }
 
 /* The glow and the garland must not be confusable: the glow is uniform, the
@@ -1686,7 +1746,7 @@ static void test_glow_is_not_the_garland(void) {
     current_test = "the glow is not the garland";
     state.confirm_until = 0;
     fake_now = 100000;
-    stub_layer_active = true;
+    stub_layer_mask = 1u << 5;
     state.mode = STATUS_GLOW;
     state.glow_start = fake_now;
     frame();
@@ -1713,7 +1773,7 @@ static void test_glow_is_not_the_garland(void) {
     }
     CHECK(garland_spread, "the garland was one colour too, so the two effects look the same");
 
-    stub_layer_active = false;
+    stub_layer_mask = 0;
     zmk_status_leds_toggle_garland();
 }
 
@@ -1729,7 +1789,7 @@ static void test_glow_one_colour_at_clock_extremes(void) {
 
     state.confirm_until = 0;
     state.garland = false;
-    stub_layer_active = true;
+    stub_layer_mask = 1u << 5;
     state.mode = STATUS_GLOW;
 
     int lit_samples = 0;
@@ -1766,7 +1826,7 @@ static void test_glow_one_colour_at_clock_extremes(void) {
     }
 
     zmk_status_leds_toggle_garland();
-    stub_layer_active = false;
+    stub_layer_mask = 0;
 }
 
 /* The glow sweeps 72 degrees a second, so one hue cycle takes exactly 5 s. Both
@@ -1779,7 +1839,7 @@ static void test_glow_sweeps_a_cycle_in_five_seconds(void) {
 
     state.confirm_until = 0;
     state.garland = false;
-    stub_layer_active = true;
+    stub_layer_mask = 1u << 5;
     state.mode = STATUS_GLOW;
     state.glow_start = 100000;
     fake_now = 100000;
@@ -1806,7 +1866,7 @@ static void test_glow_sweeps_a_cycle_in_five_seconds(void) {
     }
     CHECK(half_cycle_differs, "half a cycle came round to the same colour, so the glow sweeps faster than 5 s a cycle");
 
-    stub_layer_active = false;
+    stub_layer_mask = 0;
 }
 
 /* Walk the whole 5 s sweep frame by frame instead of sampling a few instants.
@@ -1821,7 +1881,7 @@ static void test_glow_holds_one_colour_across_the_whole_sweep(void) {
 
     state.confirm_until = 0;
     state.garland = false;
-    stub_layer_active = true;
+    stub_layer_mask = 1u << 5;
     state.mode = STATUS_GLOW;
     state.glow_start = 777777;
     fake_now = state.glow_start;
@@ -1863,7 +1923,7 @@ static void test_glow_holds_one_colour_across_the_whole_sweep(void) {
           "%d of %lld frames were lit, which is not the half-and-half of a blink",
           lit_frames, (long long)distinct_examined);
 
-    stub_layer_active = false;
+    stub_layer_mask = 0;
 }
 
 /* The glow is a 250 ms lit, 250 ms dark blink on top of the sweep. Nothing
@@ -1871,7 +1931,7 @@ static void test_glow_holds_one_colour_across_the_whole_sweep(void) {
  * frames, so a glow that was simply on would satisfy them. */
 static void test_glow_blinks_a_quarter_second_on_half(void) {
     current_test = "the glow blinks a quarter second on and a quarter second off";
-    stub_layer_active = true;
+    stub_layer_mask = 1u << 5;
     state.mode = STATUS_GLOW;
     state.glow_start = 1000;
 
@@ -1913,7 +1973,7 @@ static void test_the_glow_is_lit_when_the_layer_is_pressed(void) {
         state.glow_started = false;
         state.mode = STATUS_IDLE;
         fake_now = 4000000 + offset;
-        stub_layer_active = true;
+        stub_layer_mask = 1u << 5;
         send_layer_state(CONTROL_LAYER, true);
         frame();
 
@@ -1967,7 +2027,7 @@ static void test_glow_survives_the_clock_going_backwards(void) {
 
     /* Reference: the colour the sweep shows at exactly the start instant. */
     fake_now = 9000000;
-    stub_layer_active = true;
+    stub_layer_mask = 1u << 5;
     state.glow_started = false;
     state.mode = STATUS_GLOW;
     state.glow_start = fake_now;
@@ -2088,7 +2148,7 @@ static void test_two_toggles_inside_one_confirmation(void) {
     state.battery = 55;
     state.battery_seen = true;
     fake_now = 300000;
-    stub_layer_active = true;
+    stub_layer_mask = 1u << 5;
 
     zmk_status_leds_toggle_garland();
     fake_now += CONFIRM_MS / 2;
@@ -2114,7 +2174,7 @@ static void test_critical_blink_while_glow_runs(void) {
     state.battery = 5;
     state.battery_seen = true;
     fake_now = 600000;
-    stub_layer_active = true;
+    stub_layer_mask = 1u << 5;
 
     memset(pixels, 0, sizeof(pixels));
     fake_now += CRITICAL_BATTERY_BLINK_PERIOD_MS;
@@ -2131,7 +2191,7 @@ static void test_garland_toggle_confirms_on_the_control_layer(void) {
     state.garland = false;
     state.confirm_until = 0;
     fake_now = 200000;
-    stub_layer_active = true;
+    stub_layer_mask = 1u << 5;
 
     zmk_status_leds_toggle_garland();
     CHECK(state.garland, "the garland did not turn on");
@@ -2152,7 +2212,7 @@ static void test_garland_toggle_confirms_on_the_control_layer(void) {
     frame();
     CHECK(frame_all_dark(), "the garland-off confirmation was not dark");
     state.confirm_until = 0;
-    stub_layer_active = false;
+    stub_layer_mask = 0;
 }
 
 static void test_garland_toggle_off_layer_has_no_confirmation(void) {
@@ -2161,7 +2221,7 @@ static void test_garland_toggle_off_layer_has_no_confirmation(void) {
     state.garland = false;
     state.confirm_until = 0;
     fake_now = 300000;
-    stub_layer_active = false;
+    stub_layer_mask = 0;
 
     zmk_status_leds_toggle_garland();
     CHECK(state.garland, "the garland did not turn on");
@@ -2303,9 +2363,11 @@ int main(void) {
     test_battery_event_during_garland();
     test_battery_zero_reports();
     test_layer_count();
-    test_layer_repeat_ignored();
+    test_layer_stays_on_while_held();
+    test_layer_twice_still_shows();
     test_layer_colours();
-    test_layer_release_is_ignored();
+    test_layer_two_held();
+    test_layer_and_glow_together();
     test_garland_toggles();
     test_garland_animates();
     test_garland_survives_status_flash();

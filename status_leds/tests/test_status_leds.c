@@ -1804,6 +1804,42 @@ static void test_the_glow_is_lit_when_the_layer_is_pressed(void) {
     }
 }
 
+/* The blink edges, checked on exact milliseconds rather than on the 66 ms frame
+ * grid the other glow cases use. A quarter second on and a quarter second off
+ * only holds if 249 is still lit, 250 has gone dark, 499 is still dark and 500
+ * is lit again; an off-by-one at either edge would otherwise slip through. */
+static void test_glow_blink_edges_are_exact(void) {
+    current_test = "the glow blinks on the exact quarter second";
+    state.mode = STATUS_GLOW;
+    state.glow_start = 1000000;
+
+    struct {
+        int64_t offset;
+        bool lit;
+    } const edges[] = {
+        {0, true},   {1, true},    {249, true},  {250, false},
+        {251, false}, {499, false}, {500, true}, {501, true},
+        {749, true}, {750, false}, {999, false}, {1000, true},
+    };
+
+    for (size_t i = 0; i < sizeof(edges) / sizeof(edges[0]); i++) {
+        fake_now = state.glow_start + edges[i].offset;
+        status_led_frame(&frame_work);
+        bool lit = !frame_all_dark();
+        CHECK(lit == edges[i].lit, "at %lld ms into the glow the strip was %s, not %s",
+              (long long)edges[i].offset, lit ? "lit" : "dark",
+              edges[i].lit ? "lit" : "dark");
+
+        if (lit) {
+            for (size_t l = 1; l < STRIP_LENGTH; l++) {
+                CHECK(all_equal(stub_last_frame[l], stub_last_frame[0]),
+                      "at %lld ms LED %d differed from LED 0, so the glow is not one colour",
+                      (long long)edges[i].offset, (int)l);
+            }
+        }
+    }
+}
+
 static void test_two_toggles_inside_one_confirmation(void) {
     current_test = "two toggles inside one confirmation window";
     state.mode = STATUS_GLOW;
@@ -2080,6 +2116,7 @@ int main(void) {
     test_glow_sweeps_a_cycle_in_five_seconds();
     test_glow_holds_one_colour_across_the_whole_sweep();
     test_glow_blinks_a_quarter_second_on_half();
+    test_glow_blink_edges_are_exact();
     test_the_glow_is_lit_when_the_layer_is_pressed();
     test_two_toggles_inside_one_confirmation();
     test_critical_blink_while_glow_runs();

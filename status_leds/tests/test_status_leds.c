@@ -870,7 +870,8 @@ static void test_mint_order_holds_at_wrap_indices(void) {
     }
 }
 
-static void test_garland_wraps_after_a_full_cycle(void) {    current_test = "the garland returns to its first pattern";
+static void test_garland_wraps_after_a_full_cycle(void) {
+    current_test = "the garland returns to its first pattern";
     state.mode = STATUS_GARLAND;
     state.garland = true;
     state.garland_position = 0;

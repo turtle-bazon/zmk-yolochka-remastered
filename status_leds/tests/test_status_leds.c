@@ -398,7 +398,7 @@ static void test_battery_unchanged_does_not_flash(void) {
 static void test_layer_count(void) {
     current_test = "the held layers light their own LEDs";
     /* The board numbers the five LEDs 1 to 5, so the table is in those terms:
-     * layer 1 shows 2 and 5, layer 2 only 2, layer 3 only 5, layer 4 shows 3
+     * layer 1 shows 2 and 5, layer 2 only 3, layer 3 only 4, layer 4 shows 3
      * and 4. Nothing is drawn by a timed flash: the LEDs stay on as long as
      * the layer is held. */
     static const struct {
@@ -406,8 +406,8 @@ static void test_layer_count(void) {
         bool lit[5];
     } cases[] = {
         {1, {false, true, false, false, true}},
-        {2, {false, true, false, false, false}},
-        {3, {false, false, false, false, true}},
+        {2, {false, false, true, false, false}},
+        {3, {false, false, false, true, false}},
         {4, {false, false, true, true, false}},
     };
 
@@ -465,7 +465,7 @@ static void test_layer_twice_still_shows(void) {
     stub_layer_mask = 1u << 3;
     send_layer(3);
     frame();
-    CHECK(!all_equal(stub_last_frame[4], (struct led_rgb){0}), "layer 3 did not light LED 5");
+    CHECK(!all_equal(stub_last_frame[3], (struct led_rgb){0}), "layer 3 did not light LED 4");
 
     send_layer_state(3, false);
     stub_layer_mask = 0;
@@ -475,7 +475,7 @@ static void test_layer_twice_still_shows(void) {
     stub_layer_mask = 1u << 3;
     send_layer(3);
     frame();
-    CHECK(!all_equal(stub_last_frame[4], (struct led_rgb){0}), "the second press showed nothing");
+    CHECK(!all_equal(stub_last_frame[3], (struct led_rgb){0}), "the second press showed nothing");
 }
 
 static void test_layer_colours(void) {
@@ -515,7 +515,7 @@ static void test_layer_and_glow_together(void) {
     state.mode = base_mode();
     frame();
     CHECK(state.mode == STATUS_LAYER, "the held layer did not come back after the glow");
-    CHECK(!all_equal(stub_last_frame[1], (struct led_rgb){0}), "layer 2's LED was not drawn");
+    CHECK(!all_equal(stub_last_frame[2], (struct led_rgb){0}), "layer 2's LED was not drawn");
 
     stub_layer_mask = 0;
     state.mode = base_mode();
@@ -524,19 +524,27 @@ static void test_layer_and_glow_together(void) {
 }
 
 static void test_layer_two_held(void) {
-    current_test = "two held layers both show";
-    /* &mo 1 and &mo 4 can be held together. They share no LED, so both pairs
-     * must appear; a renderer that drew only the highest layer would leave
-     * layer 1's LEDs dark. */
+    current_test = "a higher layer clears the LEDs of a lower one";
+    /* A layer key does not release the ones already down, so pressing layer 4
+     * with layer 1 still held leaves both active. Only the highest may be
+     * drawn: layer 1's LEDs 2 and 5 have to go out, or the strip shows a
+     * pattern that belongs to no single layer. */
     state.mode = STATUS_IDLE;
     state.garland = false;
-    stub_layer_mask = (1u << 1) | (1u << 4);
+    stub_layer_mask = 1u << 1;
     send_layer(1);
     frame();
     CHECK(!all_equal(stub_last_frame[1], (struct led_rgb){0}), "layer 1's first LED is dark");
     CHECK(!all_equal(stub_last_frame[4], (struct led_rgb){0}), "layer 1's second LED is dark");
+
+    stub_layer_mask = (1u << 1) | (1u << 4);
+    send_layer(4);
+    frame();
     CHECK(!all_equal(stub_last_frame[2], (struct led_rgb){0}), "layer 4's first LED is dark");
-    CHECK(all_equal(stub_last_frame[0], (struct led_rgb){0}), "an LED no held layer owns is lit");
+    CHECK(!all_equal(stub_last_frame[3], (struct led_rgb){0}), "layer 4's second LED is dark");
+    CHECK(all_equal(stub_last_frame[1], (struct led_rgb){0}), "layer 1's first LED stayed on under layer 4");
+    CHECK(all_equal(stub_last_frame[4], (struct led_rgb){0}), "layer 1's second LED stayed on under layer 4");
+
     stub_layer_mask = 0;
 }
 
@@ -553,7 +561,7 @@ static void test_battery_flash_keeps_held_layer(void) {
     stub_layer_mask = 1u << 2;
     send_layer(2);
     frame();
-    CHECK(!all_equal(stub_last_frame[1], (struct led_rgb){0}), "layer 2 was not drawn first");
+    CHECK(!all_equal(stub_last_frame[2], (struct led_rgb){0}), "layer 2 was not drawn first");
 
     send_battery(50);
     frame();
@@ -563,7 +571,7 @@ static void test_battery_flash_keeps_held_layer(void) {
     fake_now += BATTERY_FLASH_MS + 1;
     frame();
     CHECK(state.mode == STATUS_LAYER, "the held layer did not come back, mode %d", state.mode);
-    CHECK(!all_equal(stub_last_frame[1], (struct led_rgb){0}), "layer 2's LED stayed dark");
+    CHECK(!all_equal(stub_last_frame[2], (struct led_rgb){0}), "layer 2's LED stayed dark");
 
     stub_layer_mask = 0;
     state.mode = base_mode();

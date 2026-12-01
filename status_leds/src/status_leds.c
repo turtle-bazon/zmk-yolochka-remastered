@@ -274,18 +274,21 @@ static uint8_t held_layer(void) {
 }
 
 /* Each held layer lights its own set of status LEDs, two above the keys and
- * three below: layer 1 the second and fifth, layer 2 the second, layer 3 the
- * fifth, layer 4 the third and fourth. Layer 1 is exactly layers 2 and 3
- * together, so holding both shows the same LEDs as the one that combines them.
- * Every held layer contributes, so a lower layer adds its LEDs to a higher one
- * rather than being hidden by it.
+ * three below: layer 1 the second and fifth, layer 2 the third, layer 3 the
+ * fourth, layer 4 the third and fourth. Layer 2's and layer 3's LEDs both lie
+ * inside layer 4's pair, so the higher layer's pattern covers them.
+ *
+ * Only the highest held layer is drawn. A layer key does not release the ones
+ * already down, so pressing layer 4 while layer 1 is still held leaves both
+ * active; the lower layer's LEDs have to go out, not stay on beside the higher
+ * one's, or the strip shows a pattern no layer actually owns.
  *
  * Layer 5 is the control layer, which hands the group to the glow instead, so
  * it has no entry: 0 means the default layer, which is never drawn. */
 static const uint8_t layer_led_mask[] = {
     [1] = (1 << 1) | (1 << 4),
-    [2] = 1 << 1,
-    [3] = 1 << 4,
+    [2] = 1 << 2,
+    [3] = 1 << 3,
     [4] = (1 << 2) | (1 << 3),
 };
 
@@ -298,16 +301,16 @@ static struct led_rgb layer_colour(void) {
 
 static void render_layer(void) {
     fill((struct led_rgb){0});
-    struct led_rgb colour = layer_colour();
 
-    for (uint8_t layer = 1; layer < sizeof(layer_led_mask); layer++) {
-        if (!zmk_keymap_layer_active(layer)) {
-            continue;
-        }
-        for (size_t led = 0; led < STRIP_LEN; led++) {
-            if (layer_led_mask[layer] & (1 << led)) {
-                pixels[led] = colour;
-            }
+    uint8_t layer = held_layer();
+    if (layer == 0 || layer >= sizeof(layer_led_mask)) {
+        return;
+    }
+
+    struct led_rgb colour = layer_colour();
+    for (size_t led = 0; led < STRIP_LEN; led++) {
+        if (layer_led_mask[layer] & (1 << led)) {
+            pixels[led] = colour;
         }
     }
 }

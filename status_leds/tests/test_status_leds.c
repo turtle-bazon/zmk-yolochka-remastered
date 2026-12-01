@@ -548,6 +548,60 @@ static void test_layer_two_held(void) {
     stub_layer_mask = 0;
 }
 
+static void test_layer_three_over_one(void) {
+    current_test = "a layer above another clears it, not only layer 4";
+    /* The same rule has to hold for a single-LED layer: layer 3 covers layer 1
+     * just as layer 4 does, so 2 and 5 go dark and only LED 4 is lit. */
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+    stub_layer_mask = 1u << 1;
+    send_layer(1);
+    frame();
+
+    stub_layer_mask = (1u << 1) | (1u << 3);
+    send_layer(3);
+    frame();
+    CHECK(!all_equal(stub_last_frame[3], (struct led_rgb){0}), "layer 3's LED is dark");
+    CHECK(all_equal(stub_last_frame[1], (struct led_rgb){0}), "layer 1's first LED stayed on under layer 3");
+    CHECK(all_equal(stub_last_frame[4], (struct led_rgb){0}), "layer 1's second LED stayed on under layer 3");
+    CHECK(all_equal(stub_last_frame[2], (struct led_rgb){0}), "an LED no held layer owns is lit");
+
+    /* Letting go of the higher layer hands the strip back to the one still
+     * held, rather than leaving it dark or keeping the higher pattern. */
+    stub_layer_mask = 1u << 1;
+    send_layer_state(3, false);
+    frame();
+    CHECK(!all_equal(stub_last_frame[1], (struct led_rgb){0}), "layer 1's first LED did not come back");
+    CHECK(!all_equal(stub_last_frame[4], (struct led_rgb){0}), "layer 1's second LED did not come back");
+    CHECK(all_equal(stub_last_frame[3], (struct led_rgb){0}), "layer 3's LED stayed on after its release");
+
+    stub_layer_mask = 0;
+}
+
+static void test_all_four_layers_held(void) {
+    current_test = "all four layers held shows layer 4";
+    state.mode = STATUS_IDLE;
+    state.mode_until = 0;
+    state.battery = 0;
+    state.battery_seen = true;
+    state.garland = false;
+    state.glow_started = false;
+    stub_layer_mask = 0;
+
+    for (uint8_t layer = 1; layer <= 4; layer++) {
+        stub_layer_mask |= (1u << layer);
+        send_layer(layer);
+    }
+    frame();
+
+    CHECK(state.mode == STATUS_LAYER, "no layer was drawn with all four held, mode %d", state.mode);
+    for (uint8_t led = 0; led < STRIP_LEN; led++) {
+        bool should_lit = (led == 2 || led == 3);
+        CHECK(all_equal(stub_last_frame[led], (struct led_rgb){0}) != should_lit,
+              "board LED %d is wrong with all four held", led + 1);
+    }
+}
+
 static void test_battery_flash_keeps_held_layer(void) {
     current_test = "a battery flash does not lose a held layer";
     /* A battery report can arrive while a momentary layer is held. The flash
@@ -2406,6 +2460,8 @@ int main(void) {
     test_layer_twice_still_shows();
     test_layer_colours();
     test_layer_two_held();
+    test_layer_three_over_one();
+    test_all_four_layers_held();
     test_battery_flash_keeps_held_layer();
     test_layer_and_glow_together();
     test_garland_toggles();

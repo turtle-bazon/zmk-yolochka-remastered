@@ -64,7 +64,7 @@ On demand with `&batt_status` only — a report never lights the strip: the leve
 
 **Glow** — all five the same colour, one hue at 72°/s, blinking `0.25 s` on / `0.25 s` off. Runs while the control layer is held and outranks everything; all five matching is what separates it from the garland.
 
-### Control layer
+### Control layer (KBCTRL)
 
 Reached by pressing **two middle thumbs, then two inner thumbs**: the middle pair holds `&mo 1` (Upper), where those same keys become `&mo 4`, so the inner pair fires the `go-settings` combo (`&to 5`).
 

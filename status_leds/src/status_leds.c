@@ -240,13 +240,21 @@ static void render_layer(void) {
  * so both channels survive. It sits between green and cyan by construction,
  * which is the cost of asking for a fifth colour out of a case that only lets
  * two channels through - the difference from cyan is a halved blue channel,
- * smaller than the three-to-one brightness step a dim cyan gave. */
+ * smaller than the three-to-one brightness step a dim cyan gave.
+ *
+ * The order below is not the order of brightness or hue: the strip shows the
+ * table as a rotation, so entries next to each other in the table are next to
+ * each other on the board, every step, for ever. Mint is the hardest colour to
+ * tell apart here, from cyan above all and from green second, so it is put
+ * between red and blue - the two colours it resembles least. That way no phase
+ * ever puts mint beside cyan, and the step it changes from and to is red then
+ * blue rather than a near-neighbour. */
 static const struct led_rgb garland_palette[GARLAND_COLOURS] = {
     {.r = 0xFF, .g = 0x00, .b = 0x00}, /* red - dimmed by the case, still its own colour */
-    {.r = 0x00, .g = 0xFF, .b = 0x00}, /* green */
+    {.r = 0x00, .g = 0xFF, .b = 0x80}, /* mint - green carrying half the blue of cyan */
     {.r = 0x00, .g = 0x00, .b = 0xFF}, /* blue */
     {.r = 0x00, .g = 0xFF, .b = 0xFF}, /* cyan - the case's own passband */
-    {.r = 0x00, .g = 0xFF, .b = 0x80}, /* mint - green carrying half the blue of cyan */
+    {.r = 0x00, .g = 0xFF, .b = 0x00}, /* green */
 };
 
 /* A palette colour at the garland's own brightness, so the group is festive

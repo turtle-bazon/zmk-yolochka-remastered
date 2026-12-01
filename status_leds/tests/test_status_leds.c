@@ -750,6 +750,75 @@ static void test_garland_palette_stays_distinct_after_dimming(void) {
     }
 }
 
+static void test_garland_keeps_mint_away_from_its_lookalikes(void) {
+    current_test = "mint never sits beside cyan or green";
+    /* The other tests' blink phases are tied to this clock; running frames here
+     * would shift them, so put it back exactly as it was. */
+    int64_t saved_now = fake_now;
+    enum status_mode saved_mode = state.mode;
+    bool saved_garland = state.garland;
+    uint32_t saved_position = state.garland_position;
+    int64_t saved_last = state.garland_last;
+    /* Mint is the hardest colour to tell apart through the case - from cyan
+     * first, green second. The strip shows the palette as a rotation, so a
+     * phase exists for every neighbour pair in the table; the rule has to hold
+     * in all of them, not just the one the keyboard boots into. */
+    struct led_rgb mint = {.r = 0x00, .g = 0xFF, .b = 0x80};
+    struct led_rgb cyan = {.r = 0x00, .g = 0xFF, .b = 0xFF};
+    struct led_rgb green = {.r = 0x00, .g = 0xFF, .b = 0x00};
+
+    struct led_rgb mint_px = {.r = scale(mint.r, GARLAND_BRT),
+                              .g = scale(mint.g, GARLAND_BRT),
+                              .b = scale(mint.b, GARLAND_BRT)};
+    struct led_rgb cyan_px = {.r = scale(cyan.r, GARLAND_BRT),
+                              .g = scale(cyan.g, GARLAND_BRT),
+                              .b = scale(cyan.b, GARLAND_BRT)};
+    struct led_rgb green_px = {.r = scale(green.r, GARLAND_BRT),
+                               .g = scale(green.g, GARLAND_BRT),
+                               .b = scale(green.b, GARLAND_BRT)};
+
+    state.mode = STATUS_GARLAND;
+    state.garland = true;
+    state.battery_seen = false;
+
+    for (uint32_t phase = 0; phase < GARLAND_COLOURS; phase++) {
+        state.garland_position = phase;
+        state.garland_last = fake_now; /* hold this phase for the frame */
+        frame();
+
+        for (size_t i = 0; i + 1 < STRIP_LEN; i++) {
+            bool left_is_mint = all_equal(pixels[i], mint_px);
+            bool right_is_mint = all_equal(pixels[i + 1], mint_px);
+            if (!left_is_mint && !right_is_mint) {
+                continue;
+            }
+            struct led_rgb other = left_is_mint ? pixels[i + 1] : pixels[i];
+            CHECK(!all_equal(other, cyan_px),
+                  "phase %u put mint beside cyan at LEDs %zu and %zu", (unsigned)phase, i, i + 1);
+            CHECK(!all_equal(other, green_px),
+                  "phase %u put mint beside green at LEDs %zu and %zu", (unsigned)phase, i, i + 1);
+        }
+    }
+
+    /* And the palette must really contain the three, or the check above is
+     * vacuous: an order that dropped mint would pass it. */
+    bool saw_mint = false, saw_cyan = false, saw_green = false;
+    for (uint32_t i = 0; i < GARLAND_COLOURS; i++) {
+        struct led_rgb c = garland_colour(i);
+        saw_mint |= all_equal(c, mint_px);
+        saw_cyan |= all_equal(c, cyan_px);
+        saw_green |= all_equal(c, green_px);
+    }
+    CHECK(saw_mint && saw_cyan && saw_green,
+          "the palette lost one of mint (%d), cyan (%d), green (%d)", saw_mint, saw_cyan, saw_green);
+
+    fake_now = saved_now;
+    state.mode = saved_mode;
+    state.garland = saved_garland;
+    state.garland_position = saved_position;
+    state.garland_last = saved_last;
+}
+
 static void test_garland_wraps_after_a_full_cycle(void) {
     current_test = "the garland returns to its first pattern";
     state.mode = STATUS_GARLAND;
@@ -1212,6 +1281,7 @@ int main(void) {
     test_garland_holds_colour_between_steps();
     test_garland_step_is_exactly_half_a_second();
     test_garland_palette_stays_distinct_after_dimming();
+    test_garland_keeps_mint_away_from_its_lookalikes();
     test_garland_wraps_after_a_full_cycle();
     test_garland_key_toggles();
     test_garland_key_release_is_quiet();

@@ -16,6 +16,7 @@
 #include <zephyr/drivers/led_strip.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
+#include <zephyr/settings/settings.h>
 
 #include <zmk/battery.h>
 #include <zmk/ble.h>
@@ -630,6 +631,44 @@ static void schedule_next_frame(void) {
  * The frame work re-arms itself, so there is only ever one frame in flight and
  * no locking is needed between these calls and the frame handler.
  */
+#define GARLAND_SETTINGS_SUBTREE "status_leds"
+#define GARLAND_SETTINGS_KEY GARLAND_SETTINGS_SUBTREE "/state"
+
+static void save_garland(void) {
+    uint8_t value = state.garland ? 1 : 0;
+    settings_save_one(GARLAND_SETTINGS_KEY, &value, sizeof(value));
+}
+
+/* Restores the saved garland choice. ZMK's main() calls settings_load() at boot,
+ * which delivers the stored value here; the strip then keeps the garland the
+ * user last chose instead of starting dark on every power cycle. */
+static int garland_setting_set(const char *name, size_t len, settings_read_cb read_cb,
+                               void *cb_arg) {
+    const char *next;
+    if (!settings_name_steq(name, "state", &next) || next) {
+        return -ENOENT;
+    }
+    if (len != sizeof(uint8_t)) {
+        return -EINVAL;
+    }
+
+    uint8_t saved = 0;
+    if (read_cb(cb_arg, &saved, sizeof(saved)) < 0) {
+        return -EIO;
+    }
+
+    state.garland = saved != 0;
+    state.garland_last = 0;
+    state.garland_position = 0;
+    /* A restored garland has to start drawing without waiting for a key press. */
+    k_work_reschedule(&frame_work, K_NO_WAIT);
+    LOG_INF("garland restored %s", state.garland ? "on" : "off");
+    return 0;
+}
+
+SETTINGS_STATIC_HANDLER_DEFINE(status_leds, GARLAND_SETTINGS_SUBTREE, NULL, garland_setting_set,
+                               NULL, NULL);
+
 int zmk_status_leds_toggle_garland(void) {
     k_work_cancel_delayable(&frame_work);
     state.garland = !state.garland;
@@ -653,6 +692,7 @@ int zmk_status_leds_toggle_garland(void) {
     state.mode = zmk_keymap_layer_active(CONTROL_LAYER)
                      ? STATUS_GLOW
                      : (state.garland ? STATUS_GARLAND : STATUS_IDLE);
+    save_garland();
     schedule_next_frame();
     return 0;
 }

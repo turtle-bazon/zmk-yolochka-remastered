@@ -37,6 +37,60 @@ static const struct zmk_battery_state_changed *next_battery = NULL;
 static const struct zmk_ble_active_profile_changed *next_profile = NULL;
 static const struct zmk_layer_state_changed *next_layer = NULL;
 
+/* The settings stub keeps the last value saved, so a test can power cycle by
+ * saving, resetting the driver, then loading the value back. */
+static char stub_saved_key[64];
+static uint8_t stub_saved_value;
+static bool stub_saved_any;
+static int stub_save_count;
+
+const char *settings_stub_handler_key;
+int (*settings_stub_handler_set)(const char *name, size_t len, settings_read_cb read_cb,
+                                 void *cb_arg);
+
+int settings_save_one(const char *name, const void *value, size_t len) {
+    snprintf(stub_saved_key, sizeof(stub_saved_key), "%s", name);
+    stub_saved_value = (len == sizeof(uint8_t)) ? *(const uint8_t *)value : 0;
+    stub_saved_any = true;
+    stub_save_count++;
+    return 0;
+}
+
+void settings_stub_reset(void) {
+    stub_saved_key[0] = '\0';
+    stub_saved_value = 0;
+    stub_saved_any = false;
+}
+
+const char *settings_stub_key(void) {
+    return stub_saved_any ? stub_saved_key : NULL;
+}
+
+/* Calls the driver's load handler directly, the way settings_load() would. */
+static ssize_t stub_read_cb(void *cb_arg, void *data, size_t len) {
+    if (len != sizeof(uint8_t)) {
+        return -EINVAL;
+    }
+    *(uint8_t *)data = *(const uint8_t *)cb_arg;
+    return sizeof(uint8_t);
+}
+
+int settings_stub_load(void) {
+    if (!stub_saved_any || !settings_stub_handler_set) {
+        return -ENOENT;
+    }
+    /* The real settings subsystem hands the handler the name relative to the
+     * handler's own subtree, so "status_leds/garland/state" arrives as "state". */
+    const char *name = stub_saved_key;
+    size_t prefix = settings_stub_handler_key ? strlen(settings_stub_handler_key) : 0;
+
+    if (prefix && strncmp(name, settings_stub_handler_key, prefix) == 0 && name[prefix] == '/') {
+        name += prefix + 1;
+    }
+    return settings_stub_handler_set(name, sizeof(stub_saved_value), stub_read_cb,
+                                     &stub_saved_value);
+}
+
 int64_t k_uptime_get(void) { return fake_now; }
 
 void stub_work_reschedule(struct k_work *work, k_timeout_t delay) {
@@ -1865,6 +1919,57 @@ static void test_glow_survives_the_clock_going_backwards(void) {
     CHECK(all_equal(pixels[0], at_start), "the glow left the sweep when the clock jumped back, not the start colour");
 }
 
+/* The garland choice has to survive a power cycle, so it is written to ZMK's
+ * settings store on every toggle and read back by the load handler. */
+static void test_the_garland_choice_is_saved(void) {
+    current_test = "the garland choice is saved";
+    state.mode = STATUS_GLOW;
+    state.garland = false;
+    stub_saved_any = 0;
+    stub_save_count = 0;
+
+    zmk_status_leds_toggle_garland();
+
+    CHECK(stub_saved_any == 1, "toggling wrote %d settings, not one",
+          stub_saved_any);
+    CHECK(stub_saved_value == 1, "the saved value was %u, not on",
+          stub_saved_value);
+
+    zmk_status_leds_toggle_garland();
+
+    CHECK(stub_save_count == 2, "the second toggle did not save again");
+    CHECK(stub_saved_value == 0, "the saved value stayed on after a second toggle");
+}
+
+/* A power cycle: the driver's state is reset to its boot values, then the
+ * settings store replays the saved value through the load handler. */
+static void test_the_garland_choice_comes_back_after_a_restart(void) {
+    current_test = "the garland choice comes back after a restart";
+    state.mode = STATUS_GLOW;
+    state.garland = false;
+    stub_saved_any = 0;
+
+    zmk_status_leds_toggle_garland();
+    CHECK(state.garland, "the first toggle did not turn the garland on");
+
+    state.garland = false;
+    state.mode = STATUS_GLOW;
+
+    CHECK(settings_stub_load() == 0, "the settings store refused the saved garland value");
+    CHECK(state.garland, "the garland stayed off, so the saved choice was not restored");
+}
+
+/* Nothing was ever saved: the strip must boot dark, not guess. */
+static void test_no_saved_garland_leaves_it_off(void) {
+    current_test = "no saved garland leaves it off";
+    state.garland = false;
+    state.mode = STATUS_GLOW;
+    stub_saved_any = false;
+
+    CHECK(settings_stub_load() != 0, "the load handler claimed a value that was never saved");
+    CHECK(!state.garland, "a missing saved value turned the garland on");
+}
+
 static void test_two_toggles_inside_one_confirmation(void) {
     current_test = "two toggles inside one confirmation window";
     state.mode = STATUS_GLOW;
@@ -2145,6 +2250,9 @@ int main(void) {
     test_glow_survives_the_clock_going_backwards();
     test_the_glow_is_lit_when_the_layer_is_pressed();
     test_two_toggles_inside_one_confirmation();
+    test_the_garland_choice_is_saved();
+    test_the_garland_choice_comes_back_after_a_restart();
+    test_no_saved_garland_leaves_it_off();
     test_critical_blink_while_glow_runs();
     test_garland_toggle_confirms_on_the_control_layer();
     test_garland_toggle_off_layer_has_no_confirmation();

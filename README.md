@@ -20,7 +20,7 @@ Set in `config/yolochka_remastered.conf`.
 | `ZMK_STATUS_LEDS_GARLAND_BRIGHTNESS` | `45` | 1–100, percentage of each palette colour |
 | `ZMK_STATUS_LEDS_GARLAND_STEP_MS` | `500` | 50–10000, ms each colour is held before shifting |
 
-Colours are solid and step, they do not blend. What you see depends on the case: turquoise passes green and blue and dulls red, so orange reads green, purple reads blue and white reads cyan. Set your own list for a different case.
+Colours are solid and step, never blended. Through the turquoise case green and blue pass while red dulls, so orange reads green, purple blue and white cyan. Set your own list for another case.
 
 ## Lighting scheme
 
@@ -36,7 +36,7 @@ Dark by default. Status events flash over it and then it returns to whatever mod
 | 4 | 2, 3, 4, 5 |
 | 5+ | all five |
 
-Selecting a profile blinks twice. `&bt_clear` blinks the profile's LEDs twice. `&bt_clear_all` blinks all five four times. The keyboard is built for three profiles; 4 and 5 are for builds that pair more.
+Selecting blinks twice, `&bt_clear` twice, `&bt_clear_all` four times all five. Built for three profiles; 4 and 5 are for builds that pair more.
 
 **Layer** — amber (dim green through the case), lit while the key is held, off on release. Only the highest held layer is drawn.
 
@@ -58,11 +58,11 @@ Selecting a profile blinks twice. `&bt_clear` blinks the profile's LEDs twice. `
 | 20–39% | 2 | orange |
 | 0–19% | 1 | red |
 
-Shown on a 5% crossing of the level, or on demand with `&batt_status`. Below 20% it blinks once per 10 min; below 10% it double-blinks once per min.
+Shown on a 5% crossing, or on demand with `&batt_status`. Below 20% blinks once per 10 min; below 10% double-blinks once per min.
 
 **Garland** — the palette shifted one LED along the group every `GARLAND_STEP_MS`, all five lit. Toggled with `&status_leds_garland`.
 
-**Glow** — all five the same colour, cycling one hue at 72°/s, blinking `0.25 s` on / `0.25 s` off. Runs while the control layer is held, and outranks everything. Because all five match it reads apart from the garland.
+**Glow** — all five the same colour, one hue at 72°/s, blinking `0.25 s` on / `0.25 s` off. Runs while the control layer is held and outranks everything; all five matching is what separates it from the garland.
 
 ### Control layer
 
@@ -84,4 +84,4 @@ Host-side, no hardware needed. Covers every mask, blink count, battery band and 
 
 ## Build
 
-CI builds via the workflow in `.github/workflows/`. Locally, the firmware is a standard ZMK user-config build; the status driver is pulled in through `zephyr/module.yml`.
+CI builds via `.github/workflows/`; locally it is a standard ZMK user-config build with the status driver from `zephyr/module.yml`.

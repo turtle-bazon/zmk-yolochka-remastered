@@ -1684,6 +1684,51 @@ static void test_glow_sweeps_a_cycle_in_five_seconds(void) {
     stub_layer_active = false;
 }
 
+/* Walk the whole 5 s sweep frame by frame instead of sampling a few instants.
+ * Every frame must stay one colour on all five LEDs, and the colour must keep
+ * moving: at 66 ms frames a 5 s cycle is about 76 frames, so it must not stall.
+ * The request only named the speed; this checks the speed did not cost the
+ * property that separates the glow from the garland. */
+static void test_glow_holds_one_colour_across_the_whole_sweep(void) {
+    current_test = "the glow holds one colour across the whole sweep";
+    const int64_t step = FRAME_INTERVAL_MS;
+    const int64_t revolution_ms = 360 * 1000 / GLOW_DEG_PER_SEC;
+
+    state.confirm_until = 0;
+    state.garland = false;
+    stub_layer_active = true;
+    state.mode = STATUS_GLOW;
+    state.glow_start = 777777;
+    fake_now = state.glow_start;
+    frame();
+
+    struct led_rgb previous[STRIP_LEN];
+    memcpy(previous, pixels, sizeof(previous));
+
+    int changes = 0;
+    int64_t distinct_examined = 0;
+    for (int64_t t = step; t <= revolution_ms; t += step) {
+        fake_now = state.glow_start + t;
+        frame();
+
+        CHECK(!frame_all_dark(), "the glow was dark at %lld ms into the sweep", (long long)t);
+        for (size_t i = 1; i < STRIP_LEN; i++) {
+            CHECK(all_equal(pixels[i], pixels[0]),
+                  "LED %zu differs from LED 0 at %lld ms, so the glow is not one colour there", i, (long long)t);
+        }
+        if (!all_equal(pixels[0], previous[0])) {
+            changes++;
+        }
+        memcpy(previous, pixels, sizeof(previous));
+        distinct_examined++;
+    }
+
+    CHECK(changes >= 12, "the glow only changed %d times over %lld frames, so it looks frozen",
+          changes, (long long)distinct_examined);
+
+    stub_layer_active = false;
+}
+
 static void test_two_toggles_inside_one_confirmation(void) {
     current_test = "two toggles inside one confirmation window";
     state.mode = STATUS_GLOW;
@@ -1958,6 +2003,7 @@ int main(void) {
     test_glow_one_colour_at_clock_extremes();
     test_control_layer_event_starts_the_glow();
     test_glow_sweeps_a_cycle_in_five_seconds();
+    test_glow_holds_one_colour_across_the_whole_sweep();
     test_two_toggles_inside_one_confirmation();
     test_critical_blink_while_glow_runs();
     test_garland_toggle_confirms_on_the_control_layer();

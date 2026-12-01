@@ -1500,6 +1500,97 @@ static void test_profile_display_ends_dark(void) {
     CHECK(frame_lit_count() > 0, "the profile display was dark during its first pulse");
 }
 
+/* An index past the three profiles this board has still arrives from an event,
+ * so it must report something rather than index off the table or go dark. The
+ * table runs on to four and five LEDs, and anything beyond shares the last. */
+static void test_profile_beyond_three_still_blinks(void) {
+    current_test = "a profile past the third still reports";
+    const uint8_t beyond[] = {3, 4, 5, 254, 255};
+    const int expected[] = {4, 5, 5, 5, 5};
+    for (size_t i = 0; i < sizeof(beyond) / sizeof(beyond[0]); i++) {
+        state.mode = STATUS_IDLE;
+        state.garland = false;
+        send_profile(beyond[i]);
+        CHECK(state.mode == STATUS_PROFILE, "profile %u did not start a display", beyond[i]);
+        fake_now = state.blink_start + PROFILE_BLINK_MS / 2;
+        frame();
+        CHECK(frame_lit_count() == expected[i], "profile %u lit %d LEDs, expected %d", beyond[i],
+              frame_lit_count(), expected[i]);
+    }
+}
+
+/* The count is measured from the press, so uptime must not shift the pulses:
+ * a keyboard that has been on for days still blinks twice. */
+static void test_profile_count_at_long_uptime(void) {
+    current_test = "a profile still blinks twice after days of uptime";
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+    fake_now = 86400000LL * 30 + 12345;
+    send_profile(2);
+    int64_t start = state.blink_start;
+    int pulses = 0;
+    bool was_lit = false;
+    for (int64_t t = 0; t < PROFILE_DURATION_MS; t += FRAME_INTERVAL_MS) {
+        fake_now = start + t;
+        frame();
+        bool lit = frame_lit_count() > 0;
+        if (lit && !was_lit) {
+            pulses++;
+        }
+        was_lit = lit;
+    }
+    CHECK(pulses == 2, "after 30 days of uptime a profile blinked %d times, expected 2", pulses);
+    CHECK(frame_lit_count() == 0, "the strip stayed lit after the count at long uptime");
+}
+
+/* Selecting a second profile while the first display is still running starts a
+ * fresh count instead of inheriting the first one's phase. */
+static void test_profile_select_during_a_display(void) {
+    current_test = "a second profile select restarts the count";
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+    send_profile(0);
+    fake_now = state.blink_start + PROFILE_DURATION_MS / 2;
+    frame();
+    send_profile(1);
+    CHECK(state.profile == 1, "the second select did not take effect");
+    int64_t start = state.blink_start;
+    fake_now = start + PROFILE_BLINK_MS / 2;
+    frame();
+    CHECK(frame_lit_count() > 0, "the restarted count did not open lit");
+    int pulses = 0;
+    bool was_lit = false;
+    for (int64_t t = 0; t < PROFILE_DURATION_MS; t += FRAME_INTERVAL_MS) {
+        fake_now = start + t;
+        frame();
+        bool lit = frame_lit_count() > 0;
+        if (lit && !was_lit) {
+            pulses++;
+        }
+        was_lit = lit;
+    }
+    CHECK(pulses == 2, "the restarted count blinked %d times, expected 2", pulses);
+}
+
+/* Clearing profile 3 has to include LED 1, since that LED now belongs to its
+ * position: the clear blink must say the same thing the select blink does. */
+static void test_bt_clear_of_three_includes_led_one(void) {
+    current_test = "clearing profile 3 blinks LEDs 1, 2 and 5";
+    stub_profile = 2;
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+    zmk_status_leds_clear_profile();
+    CHECK(state.mode == STATUS_PROFILE_CLEAR, "clearing profile 3 did not start a display");
+    fake_now = state.blink_start + PROFILE_BLINK_MS / 2;
+    status_led_frame(&frame_work);
+    CHECK(frame_lit_count() == 3, "clearing profile 3 lit %d LEDs, expected 3", frame_lit_count());
+    CHECK(stub_last_frame[0].b > 0, "clearing profile 3 did not light LED 1 (0-based 0)");
+    CHECK(stub_last_frame[1].b > 0, "clearing profile 3 did not light LED 2 (0-based 1)");
+    CHECK(stub_last_frame[4].b > 0, "clearing profile 3 did not light LED 5 (0-based 4)");
+    CHECK(stub_last_frame[2].b == 0 && stub_last_frame[3].b == 0,
+          "clearing profile 3 lit LEDs 3 or 4, which are not part of that position");
+}
+
 static void test_bt_clear_all_four_blinks(void) {
     current_test = "the bt_clear_all key blinks all five LEDs four times";
     state.mode = STATUS_IDLE;
@@ -2690,8 +2781,12 @@ int main(void) {
     test_profile_three_adds_led_one();
     test_profile_select_blinks_twice();
     test_profile_display_ends_dark();
+    test_profile_beyond_three_still_blinks();
+    test_profile_count_at_long_uptime();
+    test_profile_select_during_a_display();
     test_profile_display_is_blue();
     test_bt_clear_double_blinks();
+    test_bt_clear_of_three_includes_led_one();
     test_bt_clear_all_four_blinks();
     test_strip_length_matches_the_hardware();
     test_garland_lights_every_led();

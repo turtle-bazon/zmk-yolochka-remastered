@@ -230,17 +230,21 @@ static void render_layer(void) {
  * red carrying a second channel, and only the second channel survives - so
  * neither can be told apart from its partner.
  *
- * That leaves the colours built from green, blue and their sum, plus red on
- * its own, which is dimmed by the case but still its own colour: red, green,
- * blue, cyan and white. White is red + green + blue, so the case reduces it
- * towards a pale cyan, and it is kept only as the brightest step of the five -
- * it is the one entry here that may still read close to cyan on the board. */
+ * That leaves red, green, blue and cyan: four colours the case can tell apart.
+ * White was tried as a fifth and read as cyan on the board, because it is red +
+ * green + blue and only the green and blue survive the case - the same collapse
+ * as orange and purple.
+ *
+ * So hue is exhausted and the fifth step is the same cyan at a third of the
+ * brightness. Brightness is the one axis the case leaves intact, so the dim
+ * cyan is a colour the eye separates at a glance while the five-step cycle and
+ * its half-second shift stay as they are. */
 static const struct led_rgb garland_palette[GARLAND_COLOURS] = {
     {.r = 0xFF, .g = 0x00, .b = 0x00}, /* red - dimmed by the case, still its own colour */
     {.r = 0x00, .g = 0xFF, .b = 0x00}, /* green */
     {.r = 0x00, .g = 0x00, .b = 0xFF}, /* blue */
     {.r = 0x00, .g = 0xFF, .b = 0xFF}, /* cyan - the case's own passband */
-    {.r = 0xFF, .g = 0xFF, .b = 0xFF}, /* white - the brightest step */
+    {.r = 0x00, .g = 0x55, .b = 0x55}, /* dim cyan - same hue, a third the brightness */
 };
 
 /* A palette colour at the garland's own brightness, so the group is festive

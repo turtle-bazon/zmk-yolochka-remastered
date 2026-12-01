@@ -302,7 +302,12 @@ static void render(int64_t now) {
     /* Below 20% one red LED blinks once a minute, but only while idling: a
      * profile or battery flash is information the user just asked for and
      * must not be hidden behind it. */
-    if (state.mode == STATUS_IDLE && state.battery_seen && state.battery < 20) {
+    /* Below 20% one red LED blinks once a minute, both while idling and while
+     * the garland is playing: a garland must not hide a battery that is about
+     * to die. Profile, layer and battery displays are information the user
+     * just asked for, so the blink stays out of those. */
+    if ((state.mode == STATUS_IDLE || state.mode == STATUS_GARLAND) && state.battery_seen &&
+        state.battery < 20) {
         int64_t into_minute = now % LOW_BATTERY_BLINK_PERIOD_MS;
         bool in_blink = into_minute < LOW_BATTERY_BLINK_MS;
         bool blink_on = (into_minute / (LOW_BATTERY_BLINK_MS / 2)) % 2 == 0;

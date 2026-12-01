@@ -128,6 +128,10 @@ static void advance(int64_t ms) { fake_now += ms; }
 
 static void send_battery(uint8_t level) {
     struct zmk_battery_state_changed ev = {.state_of_charge = level};
+    /* On hardware the event and zmk_battery_state_of_charge() report the same
+     * level, and the driver queries the latter when the key is pressed, so the
+     * stub has to keep both in step. */
+    stub_battery_soc = level;
     next_battery = &ev;
     next_profile = NULL;
     next_layer = NULL;
@@ -850,6 +854,94 @@ static void test_low_battery_blinks_once_a_minute(void) {
     CHECK(quiet, "the blink window is the whole minute, so it never stops");
 }
 
+static void test_low_battery_blinks_during_garland(void) {
+    current_test = "a low battery blinks even while the garland plays";
+    send_battery(10);
+    CHECK(state.battery < 20, "the test did not get the battery below 20 percent");
+
+    zmk_status_leds_toggle_garland();
+    CHECK(state.mode == STATUS_GARLAND, "the garland did not start");
+
+    /* Inside the blink window the garland must yield to the warning: one red
+     * LED, not the travelling wave. */
+    fake_now = (LOW_BATTERY_BLINK_PERIOD_MS * 5) + 400;
+    frame();
+    CHECK(frame_lit_count() == 1, "the garland hid the low battery warning (%d lit)",
+          frame_lit_count());
+    CHECK(pixels[0].r > pixels[0].g && pixels[0].r > pixels[0].b, "the warning was not red");
+
+    /* Outside the window the garland plays as normal. */
+    fake_now = (LOW_BATTERY_BLINK_PERIOD_MS * 6) + 10000;
+    frame();
+    CHECK(state.mode == STATUS_GARLAND, "the garland stopped after the warning");
+
+    zmk_status_leds_toggle_garland();
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+    send_battery(80);
+}
+
+static void test_batt_status_at_extremes(void) {
+    current_test = "the battery key at 0 and 100 percent";
+    state.garland = false;
+    state.mode = STATUS_IDLE;
+
+    /* Empty: still one LED, and red. A blank strip would look like a dead
+     * group rather than an empty battery. */
+    send_battery(0);
+    state.mode = STATUS_IDLE;
+    CHECK(zmk_status_leds_show_battery() == 0, "showing the battery failed at 0 percent");
+    frame();
+    CHECK(frame_lit_count() == 1, "0 percent lit %d LEDs", frame_lit_count());
+    CHECK(pixels[0].r > pixels[0].g, "0 percent was not red");
+
+    /* Full: all five, green. */
+    send_battery(100);
+    state.mode = STATUS_IDLE;
+    CHECK(zmk_status_leds_show_battery() == 0, "showing the battery failed at 100 percent");
+    frame();
+    CHECK(frame_lit_count() == 5, "100 percent lit %d LEDs", frame_lit_count());
+    CHECK(pixels[0].g > pixels[0].r, "100 percent was not green");
+
+    /* Pressing again mid-display restarts it rather than stacking. */
+    CHECK(zmk_status_leds_show_battery() == 0, "showing the battery twice failed");
+    CHECK(state.mode == STATUS_BATTERY, "the second press left the battery display");
+    frame();
+    CHECK(state.mode == STATUS_BATTERY, "the second press cut the display short");
+
+    state.mode = STATUS_IDLE;
+    send_battery(80);
+}
+
+static void test_batt_status_returns_to_garland(void) {
+    current_test = "the battery key returns to the garland";
+    send_battery(90);
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+
+    zmk_status_leds_toggle_garland();
+    CHECK(state.mode == STATUS_GARLAND, "the garland did not start");
+
+    /* Asking for the battery must win over the animation, but only for the
+     * length of the battery display. */
+    int rc = zmk_status_leds_show_battery();
+    CHECK(rc == 0, "showing the battery failed");
+    CHECK(state.mode == STATUS_BATTERY, "the battery key did not override the garland");
+    frame();
+    CHECK(pixels[0].g > pixels[0].r, "90 percent was not shown green");
+
+    /* Once the display expires the garland resumes rather than falling back
+     * to the idle colour. */
+    fake_now = state.mode_until + FRAME_INTERVAL_MS;
+    frame();
+    CHECK(state.mode == STATUS_GARLAND, "the garland did not resume after the battery display");
+
+    zmk_status_leds_toggle_garland();
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+    send_battery(80);
+}
+
 static void test_dim_underglow_is_still_visible(void) {
     current_test = "a dim underglow still lights the status LEDs";
     /* BRT_START is 10 (about 6 of 255). Mirroring that literally left all
@@ -984,6 +1076,9 @@ int main(void) {
     test_garland_moves_along_the_strip();
     test_batt_status_shows_the_level();
     test_low_battery_blinks_once_a_minute();
+    test_low_battery_blinks_during_garland();
+    test_batt_status_returns_to_garland();
+    test_batt_status_at_extremes();
 
     if (failures == 0) {
         printf("all status LED tests passed\n");

@@ -27,6 +27,12 @@ bool stub_underglow_on = true;
 struct zmk_led_hsb stub_underglow_colour = {.h = 0, .s = 100, .b = 100};
 uint8_t stub_battery_soc = 50;
 uint8_t stub_profile = 0;
+int stub_clear_bonds_calls = 0;
+int stub_clear_all_bonds_calls = 0;
+
+void zmk_ble_clear_bonds(void) { stub_clear_bonds_calls++; }
+
+void zmk_ble_clear_all_bonds(void) { stub_clear_all_bonds_calls++; }
 int stub_schedule_calls = 0;
 int64_t stub_last_delay_ms = 0;
 
@@ -297,42 +303,78 @@ static void test_frames_run_on_low_priority_queue(void) {
 }
 
 static void test_profile_flashes(void) {
-    current_test = "profile change flashes";
+    current_test = "profile change shows its LEDs";
     state.mode = STATUS_IDLE;
     state.garland = false;
     send_profile(1);
-    CHECK(state.mode == STATUS_PROFILE, "profile change did not start a flash");
+    CHECK(state.mode == STATUS_PROFILE, "profile change did not start a display");
 
     frame();
-    CHECK(!frame_all_dark(), "first flash frame is dark, expected lit");
-    advance(FLASH_MS / 2);
-    frame();
-    CHECK(frame_all_dark(), "second flash frame is lit, expected dark");
+    CHECK(frame_lit_count() == 2, "profile 2 lit %d LEDs, expected 2", frame_lit_count());
+
+    /* Blink phase is absolute-clock parity, so wait for the dark half rather
+     * than assuming the first frame is lit. */
+    bool saw_dark = false;
+    for (int i = 0; i < 8 && !saw_dark; i++) {
+        advance(PROFILE_BLINK_MS);
+        frame();
+        saw_dark = frame_all_dark();
+    }
+    CHECK(saw_dark, "the profile display never blinked off");
+}
+
+/* The profile blink is 0.1 s on, 0.1 s off, counted from the press. Sampling at
+ * exact offsets pins the rate; stepping a frame at a time would not. */
+static void test_profile_blink_is_a_tenth(void) {
+    current_test = "the profile blink is a tenth of a second";
+    CHECK(PROFILE_BLINK_MS == 100, "the profile blink is %d ms, not 100", PROFILE_BLINK_MS);
+
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+    int64_t saved_now = fake_now;
+    send_profile(1);
+    int64_t start = state.blink_start;
+
+    /* On for the first tenth, off for the second, on again for the third. */
+    const int64_t at[] = {0, 99, 100, 199, 200, 299};
+    const bool want[] = {true, true, false, false, true, true};
+    for (size_t i = 0; i < sizeof(at) / sizeof(at[0]); i++) {
+        fake_now = start + at[i];
+        status_led_frame(&frame_work);
+        CHECK((frame_lit_count() > 0) == want[i], "at %d ms the profile display was %s",
+              (int)at[i], frame_lit_count() > 0 ? "lit" : "dark");
+    }
+
+    /* The clock is shared with every later test, so put it back where it was
+     * and leave nothing showing. */
+    fake_now = saved_now;
+    state.mode = STATUS_IDLE;
 }
 
 static void test_profile_flash_expires(void) {
-    current_test = "profile flash expires";
+    current_test = "profile display expires";
     state.mode = STATUS_IDLE;
     state.garland = false;
     send_profile(2);
     advance(FLASH_MS * 3);
     frame();
-    CHECK(state.mode == STATUS_IDLE, "profile flash did not expire");
+    CHECK(state.mode == STATUS_IDLE, "profile display did not expire");
 
     advance(FLASH_MS);
     frame();
-    CHECK(frame_all_dark(), "after the flash, the LEDs should be dark");
+    CHECK(frame_all_dark(), "after the display, the LEDs should be dark");
 }
 
-static void test_profile_colours_differ(void) {
-    current_test = "each profile has its own colour";
-    struct led_rgb seen[5];
-    for (uint8_t i = 0; i < 5; i++) {
-        seen[i] = profile_colour(i);
+static void test_profile_positions_differ(void) {
+    current_test = "each profile has its own LEDs";
+    uint8_t masks[PROFILE_DISPLAYS];
+    for (uint8_t i = 0; i < PROFILE_DISPLAYS; i++) {
+        masks[i] = profile_led_mask[i];
     }
-    for (uint8_t i = 0; i < 5; i++) {
-        for (uint8_t j = (uint8_t)(i + 1); j < 5; j++) {
-            CHECK(!all_equal(seen[i], seen[j]), "profiles %u and %u share a colour", i, j);
+    for (uint8_t i = 0; i < PROFILE_DISPLAYS; i++) {
+        CHECK(masks[i] != 0, "profile %u lights no LED", i);
+        for (uint8_t j = (uint8_t)(i + 1); j < PROFILE_DISPLAYS; j++) {
+            CHECK(masks[i] != masks[j], "profiles %u and %u light the same LEDs", i, j);
         }
     }
 }
@@ -413,6 +455,8 @@ static void test_layer_count(void) {
 
     state.mode = STATUS_IDLE;
     state.garland = false;
+    state.battery = 80;
+    state.battery_seen = false;
 
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         stub_layer_mask = 1u << cases[i].layer;
@@ -583,7 +627,7 @@ static void test_all_four_layers_held(void) {
     state.mode = STATUS_IDLE;
     state.mode_until = 0;
     state.battery = 0;
-    state.battery_seen = true;
+    state.battery_seen = false;
     state.garland = false;
     state.glow_started = false;
     stub_layer_mask = 0;
@@ -1307,78 +1351,117 @@ static void test_garland_wraps_after_a_full_cycle(void) {
     zmk_status_leds_toggle_garland();
 }
 
-/* The profile display fills the whole strip with one colour. That is what
- * tells it apart from the battery bar, which lights only some of the LEDs. */
-static void test_profile_fills_the_strip(void) {
-    current_test = "the profile display fills the strip";
-    state.garland = false;
-    state.mode = STATUS_IDLE;
-    send_profile(1);
+/* The positions as shipped: blue only, so a profile is told apart by which of
+ * the five LEDs are lit rather than by a colour that the case would swallow. */
+static void test_profile_position_table(void) {
+    current_test = "the profile positions as shipped";
+    const uint8_t expect[PROFILE_DISPLAYS] = {0x01, 0x0C, 0x12, 0x1E, 0x1F};
+    for (uint8_t i = 0; i < PROFILE_DISPLAYS; i++) {
+        CHECK(profile_led_mask[i] == expect[i], "profile %u has mask 0x%02x, expected 0x%02x", i,
+              profile_led_mask[i], expect[i]);
+    }
+    CHECK(expect[0] == 0x01, "profile 1 is not LED 1");
+    CHECK(expect[1] == 0x0C, "profile 2 is not LEDs 3 and 4");
+    CHECK(expect[2] == 0x12, "profile 3 is not LEDs 2 and 5");
+    CHECK(expect[3] == 0x1E, "profile 4 is not LEDs 2, 3, 4 and 5");
+    CHECK(expect[4] == 0x1F, "profile 5 is not all five LEDs");
+}
 
-    struct led_rgb want = profile_colour(1);
-    bool saw_full = false;
-    for (int i = 0; i < 12 && !saw_full; i++) {
+/* Every profile display is the same blue. */
+static void test_profile_display_is_blue(void) {
+    current_test = "every profile display is blue";
+    state.garland = false;
+    for (uint8_t p = 0; p < PROFILE_DISPLAYS; p++) {
+        state.mode = STATUS_IDLE;
+        send_profile(p);
+        state.blink_start = fake_now;
         frame();
-        saw_full = true;
         for (size_t led = 0; led < STRIP_LENGTH; led++) {
-            if (!all_equal(stub_last_frame[led], want)) {
-                saw_full = false;
-                break;
+            struct led_rgb c = stub_last_frame[led];
+            bool lit = c.r || c.g || c.b;
+            if (!lit) {
+                continue;
             }
+            CHECK(c.r == 0 && c.b > 0, "profile %u lit LED %zu with rgb %u/%u/%u, expected blue", p,
+                  led, c.r, c.g, c.b);
         }
     }
-    CHECK(saw_full, "the profile display never put the profile colour on every LED");
-    if (saw_full) {
-        CHECK(frame_lit_count() == (int)STRIP_LENGTH, "the lit profile frame showed %d of %zu LEDs",
-              frame_lit_count(), (size_t)STRIP_LENGTH);
-    }
-
-    /* An inactive profile must not be shown: the colour has to follow the
-     * event, not the default. */
-    state.mode = STATUS_IDLE;
-    send_profile(3);
-    CHECK(all_equal(profile_colour(3), (struct led_rgb){.r = 0x40, .g = 0x00, .b = 0x40}),
-          "profile 3 is no longer magenta");
 }
 
-/* The colour table as shipped, so a change to it cannot pass unnoticed. */
-static void test_profile_colour_table(void) {
-    current_test = "the profile colours as shipped";
-    struct led_rgb expect[4] = {
-        {.r = 0x40, .g = 0x00, .b = 0x00},
-        {.r = 0x00, .g = 0x40, .b = 0x00},
-        {.r = 0x00, .g = 0x00, .b = 0x40},
-        {.r = 0x40, .g = 0x00, .b = 0x40},
-    };
-    for (uint8_t i = 0; i < 4; i++) {
-        CHECK(all_equal(profile_colour(i), expect[i]), "profile %u is not its shipped colour", i);
-    }
-    CHECK(all_equal(profile_colour(4), (struct led_rgb){.r = 0x40, .g = 0x40, .b = 0x00}),
-          "profile 4 is not the yellow fallback");
-    CHECK(all_equal(profile_colour(9), profile_colour(4)),
-          "an out-of-range profile does not fall back to the same colour as profile 4");
-}
-
-static void test_profile_index_out_of_range(void) {
-    current_test = "a profile the firmware never uses still colours";
-    /* ZMK has five profiles today, but the index comes from an event and the
-     * driver must not run off the end of its colour table if it grows. */
-    const uint8_t unusual[] = {5, 6, 99, 254, 255};
-    for (size_t i = 0; i < sizeof(unusual); i++) {
-        struct led_rgb c = profile_colour(unusual[i]);
-        CHECK(c.r || c.g || c.b, "profile %u has no colour", unusual[i]);
-    }
-    /* And a flash with such an index must still be a flash, not a blank. The
-     * clock is placed at the bright half of the flash and the deadline pushed
-     * out, so the check does not depend on time or expiry left by an earlier
-     * test. */
+/* bt_clear double blinks the LEDs of the profile being cleared; bt_clear_all
+ * blinks all five four times. Both blink 0.1 s on, 0.1 s off. */
+static void test_bt_clear_double_blinks(void) {
+    current_test = "the bt_clear key double blinks the profile LEDs";
+    stub_profile = 2;
     state.mode = STATUS_IDLE;
     state.garland = false;
-    send_profile(255);
-    fake_now = FLASH_MS * 1000;
-    state.mode_until = fake_now + FLASH_MS * 10;
-    frame();
-    CHECK(!frame_all_dark(), "an unusual profile index left the strip dark");
+    zmk_status_leds_clear_profile();
+    CHECK(state.mode == STATUS_PROFILE_CLEAR, "bt_clear did not start a display");
+    CHECK(stub_clear_bonds_calls == 1, "bt_clear did not clear the bonds");
+
+    /* Sample inside each pulse's on-window and off-window at absolute times:
+     * frame() advances the clock by itself, so stepping by a blink and then
+     * calling frame() would alias the period. */
+    int64_t start = state.blink_start;
+    int64_t period = 2 * PROFILE_BLINK_MS;
+    int on_runs = 0;
+    bool saw_off = false;
+    for (int i = 0; i < PROFILE_CLEAR_BLINKS; i++) {
+        fake_now = start + i * period + PROFILE_BLINK_MS / 2;
+        status_led_frame(&frame_work);
+        if (!frame_all_dark()) {
+            on_runs++;
+        }
+        fake_now = start + i * period + PROFILE_BLINK_MS + PROFILE_BLINK_MS / 2;
+        status_led_frame(&frame_work);
+        if (frame_all_dark()) {
+            saw_off = true;
+        }
+    }
+    CHECK(on_runs == 2, "bt_clear lit on %d of 2 pulses", on_runs);
+    CHECK(saw_off, "bt_clear never went dark between its pulses");
+
+    /* The LEDs that blink are the ones of profile 2, which are LEDs 3 and 4. */
+    stub_profile = 1;
+    zmk_status_leds_clear_profile();
+    start = state.blink_start;
+    fake_now = start + PROFILE_BLINK_MS / 2;
+    status_led_frame(&frame_work);
+    int lit = frame_lit_count();
+    CHECK(lit == 2, "bt_clear lit %d LEDs for profile 2, expected 2", lit);
+    CHECK(stub_last_frame[2].b > 0 && stub_last_frame[3].b > 0,
+          "bt_clear did not light LEDs 3 and 4 (0-based 2 and 3)");
+}
+
+static void test_bt_clear_all_four_blinks(void) {
+    current_test = "the bt_clear_all key blinks all five LEDs four times";
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+    zmk_status_leds_clear_all_profiles();
+    CHECK(state.mode == STATUS_CLEAR_ALL, "bt_clear_all did not start a display");
+    CHECK(stub_clear_all_bonds_calls == 1, "bt_clear_all did not clear the bonds");
+
+    int on_runs = 0;
+    bool was_on = false;
+    int max_lit = 0;
+    int64_t start = state.blink_start;
+    /* Sample at absolute times, because frame() advances the clock itself. */
+    for (int i = 0; i < 32; i++) {
+        fake_now = start + (int64_t)i * (PROFILE_BLINK_MS / 2);
+        status_led_frame(&frame_work);
+        bool on = !frame_all_dark();
+        int lit = frame_lit_count();
+        if (lit > max_lit) {
+            max_lit = lit;
+        }
+        if (on && !was_on) {
+            on_runs++;
+        }
+        was_on = on;
+    }
+    CHECK(on_runs == 4, "bt_clear_all blinked %d times, expected 4", on_runs);
+    CHECK(max_lit == (int)STRIP_LENGTH, "bt_clear_all lit %d LEDs at most, expected all five",
+          max_lit);
 }
 
 static void test_strip_length_matches_the_hardware(void) {
@@ -1673,13 +1756,14 @@ static void test_bt_status_shows_the_profile(void) {
     CHECK(state.profile == 2, "the profile key showed profile %d, not the active one",
           state.profile);
     frame();
-    /* The profile display blinks, so this frame is only lit on alternate
-     * halves of the blink: look for the colour over a full cycle rather than
-     * assuming the first frame lands on a lit half. */
+    /* The profile display blinks and lights only the LEDs of that profile:
+     * profile 2 is board LEDs 2 and 5, which are 0-based 1 and 4. Look for the
+     * blue on those over a full blink cycle rather than on LED 0. */
     bool saw_colour = false;
     for (int i = 0; i < 12 && !saw_colour; i++) {
         frame();
-        if (all_equal(pixels[0], profile_colour(2))) {
+        if (stub_last_frame[1].b > 0 && stub_last_frame[4].b > 0 && stub_last_frame[1].r == 0 &&
+            stub_last_frame[1].g == 0) {
             saw_colour = true;
         }
     }
@@ -2499,9 +2583,6 @@ static void test_critical_battery_double_blinks(void) {
 int main(void) {
     test_idle_is_dark();
     test_frames_run_on_low_priority_queue();
-    test_profile_flashes();
-    test_profile_flash_expires();
-    test_profile_colours_differ();
     test_battery_bar();
     test_battery_low_is_red();
     test_battery_unchanged_does_not_flash();
@@ -2530,9 +2611,14 @@ int main(void) {
     test_percent_above_100_holds();
     test_scale_never_overflows_a_channel();
     test_scale_with_empty_and_full_input();
-    test_profile_fills_the_strip();
-    test_profile_colour_table();
-    test_profile_index_out_of_range();
+    test_profile_flashes();
+    test_profile_blink_is_a_tenth();
+    test_profile_flash_expires();
+    test_profile_positions_differ();
+    test_profile_position_table();
+    test_profile_display_is_blue();
+    test_bt_clear_double_blinks();
+    test_bt_clear_all_four_blinks();
     test_strip_length_matches_the_hardware();
     test_garland_lights_every_led();
     test_palette_comes_from_the_config();

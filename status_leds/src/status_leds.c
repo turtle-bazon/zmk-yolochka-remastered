@@ -121,9 +121,20 @@ enum status_mode {
     STATUS_LAYER,
     STATUS_BATTERY,
     STATUS_PROFILE,
+    STATUS_PROFILE_CLEAR,
+    STATUS_CLEAR_ALL,
     STATUS_GARLAND,
     STATUS_GLOW,
 };
+
+/* The two clear reports are counted in 0.1 s pulses, so their length follows
+ * from the counts rather than from a fixed flash. */
+#define PROFILE_CLEAR_BLINKS 2
+#define CLEAR_ALL_BLINKS 4
+#define PROFILE_BLINK_MS 100
+#define PROFILE_DISPLAY_BLINKS (FLASH_MS * 3 / (2 * PROFILE_BLINK_MS))
+#define CLEAR_DURATION_MS (2 * PROFILE_BLINK_MS * PROFILE_CLEAR_BLINKS)
+#define CLEAR_ALL_DURATION_MS (2 * PROFILE_BLINK_MS * CLEAR_ALL_BLINKS)
 
 static struct {
     enum status_mode mode;
@@ -138,6 +149,7 @@ static struct {
     int64_t glow_start;
     enum status_mode confirm_mode;
     int64_t confirm_until;
+    int64_t blink_start;
 } state = {
     .mode = STATUS_IDLE,
     .profile = 0,
@@ -202,20 +214,39 @@ static void show(void) {
     }
 }
 
-/* A colour per Bluetooth profile, so the profile is recognisable at a glance. */
-static struct led_rgb profile_colour(uint8_t profile) {
-    switch (profile) {
-    case 0:
-        return (struct led_rgb){.r = 0x40, .g = 0x00, .b = 0x00};
-    case 1:
-        return (struct led_rgb){.r = 0x00, .g = 0x40, .b = 0x00};
-    case 2:
-        return (struct led_rgb){.r = 0x00, .g = 0x00, .b = 0x40};
-    case 3:
-        return (struct led_rgb){.r = 0x40, .g = 0x00, .b = 0x40};
-    default:
-        return (struct led_rgb){.r = 0x40, .g = 0x40, .b = 0x00};
+/* Every Bluetooth profile display is blue, so a profile is told apart by which
+ * LEDs are lit rather than by their colour. The positions are the same for the
+ * clear blink, which has to say which profile was cleared. */
+#define PROFILE_BLUE                                                                              \
+    (struct led_rgb) { .r = 0x00, .g = 0x00, .b = 0x40 }
+
+/* One entry per profile, as a mask over the five LEDs; profile 0 is the first
+ * one. Beyond the three this keyboard uses, each profile lights one more. */
+static const uint8_t profile_led_mask[] = {
+    0x01, /* profile 1: LED 1 */
+    0x0c, /* profile 2: LEDs 3 and 4 */
+    0x12, /* profile 3: LEDs 2 and 5 */
+    0x1e, /* profile 4: LEDs 2, 3, 4 and 5 */
+    0x1f, /* profile 5: all five */
+};
+
+#define PROFILE_DISPLAYS (sizeof(profile_led_mask) / sizeof(profile_led_mask[0]))
+
+/* Which LEDs report a profile. An index past the table is past anything the
+ * firmware can select, but it arrives from an event, so it must still say
+ * something: the last entry is the one every extra profile shares. */
+static uint8_t profile_leds(uint8_t profile) {
+    if (profile >= PROFILE_DISPLAYS) {
+        return profile_led_mask[PROFILE_DISPLAYS - 1];
     }
+    return profile_led_mask[profile];
+}
+
+/* The blink that reports a profile: 0.1 s on, 0.1 s off, counted from the
+ * press so the first pulse is lit and the eye can count from the start. */
+static bool profile_blink_on(int64_t now, int64_t blinks) {
+    int64_t period = 2 * PROFILE_BLINK_MS;
+    return (now % period) < PROFILE_BLINK_MS && (now / period) < blinks;
 }
 
 /* Battery level as a bar: one LED per 20%, red when it is getting low. Even
@@ -567,9 +598,29 @@ static void render(int64_t now) {
     case STATUS_BATTERY:
         render_battery();
         break;
-    case STATUS_PROFILE: {
-        bool on = (now / (FLASH_MS / 2)) % 2 == 0;
-        fill(on ? profile_colour(state.profile) : (struct led_rgb){0});
+    case STATUS_PROFILE:
+    case STATUS_PROFILE_CLEAR:
+    case STATUS_CLEAR_ALL: {
+        /* All blue, told apart by which LEDs. The profile display blinks 0.1 s
+         * on, 0.1 s off; a clear blinks the positions twice, and BT_CLR_ALL
+         * all five four times, so the count reads. */
+        bool lit;
+        uint8_t leds = state.mode == STATUS_CLEAR_ALL ? (uint8_t)0x1F : profile_leds(state.profile);
+        if (state.mode == STATUS_PROFILE) {
+            lit = profile_blink_on(now - state.blink_start, PROFILE_DISPLAY_BLINKS);
+        } else if (state.mode == STATUS_PROFILE_CLEAR) {
+            lit = profile_blink_on(now - state.blink_start, PROFILE_CLEAR_BLINKS);
+        } else {
+            lit = profile_blink_on(now - state.blink_start, CLEAR_ALL_BLINKS);
+        }
+        fill((struct led_rgb){0});
+        if (lit) {
+            for (size_t i = 0; i < STRIP_LEN; i++) {
+                if (leds & (1u << i)) {
+                    pixels[i] = PROFILE_BLUE;
+                }
+            }
+        }
         break;
     }
     case STATUS_IDLE:
@@ -582,6 +633,7 @@ static void render(int64_t now) {
 static void start_mode(enum status_mode mode, int64_t duration_ms) {
     state.mode = mode;
     state.mode_until = k_uptime_get() + duration_ms;
+    state.blink_start = k_uptime_get();
 }
 
 static void expire_mode(int64_t now) {
@@ -758,6 +810,25 @@ int zmk_status_leds_show_profile(void) {
      * profile. The battery key reads its level the same way. */
     state.profile = zmk_ble_active_profile_index();
     start_mode(STATUS_PROFILE, FLASH_MS * 3);
+    schedule_next_frame();
+    return 0;
+}
+
+int zmk_status_leds_clear_profile(void) {
+    k_work_cancel_delayable(&frame_work);
+    /* Read the profile before clearing: the index is what says which LEDs
+     * blink, and it may change as a result of the clear. */
+    state.profile = zmk_ble_active_profile_index();
+    zmk_ble_clear_bonds();
+    start_mode(STATUS_PROFILE_CLEAR, CLEAR_DURATION_MS);
+    schedule_next_frame();
+    return 0;
+}
+
+int zmk_status_leds_clear_all_profiles(void) {
+    k_work_cancel_delayable(&frame_work);
+    zmk_ble_clear_all_bonds();
+    start_mode(STATUS_CLEAR_ALL, CLEAR_ALL_DURATION_MS);
     schedule_next_frame();
     return 0;
 }

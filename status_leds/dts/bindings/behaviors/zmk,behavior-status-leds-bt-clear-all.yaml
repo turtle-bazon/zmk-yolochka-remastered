@@ -1,0 +1,8 @@
+# Copyright (c) 2024 The ZMK Contributors
+# SPDX-License-Identifier: MIT
+
+description: Clear every Bluetooth bond, reporting it on the status LED group
+
+compatible: "zmk,behavior-status-leds-bt-clear-all"
+
+include: zero_param.yaml

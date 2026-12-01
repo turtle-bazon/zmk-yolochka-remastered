@@ -16,5 +16,7 @@ if(CONFIG_ZMK_STATUS_LEDS)
         status_leds/src/behavior_status_leds_garland.c
         status_leds/src/behavior_status_leds_batt_status.c
         status_leds/src/behavior_status_leds_bt_status.c
+        status_leds/src/behavior_status_leds_bt_clear.c
+        status_leds/src/behavior_status_leds_bt_clear_all.c
     )
 endif()

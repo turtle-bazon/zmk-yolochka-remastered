@@ -179,6 +179,16 @@ static inline bool zmk_keymap_layer_active(uint8_t layer) {
     return layer < 32 && (stub_layer_mask & (1u << layer)) != 0;
 }
 
+/* --- Bluetooth bond clearing -------------------------------------------- */
+
+/* bt_clear and bt_clear_all go through these. Counted so a test can tell that
+ * the key did ask ZMK to clear, not merely show a blink. */
+extern int stub_clear_bonds_calls;
+extern int stub_clear_all_bonds_calls;
+
+void zmk_ble_clear_bonds(void);
+void zmk_ble_clear_all_bonds(void);
+
 /* --- ZMK APIs ----------------------------------------------------------- */
 
 struct zmk_led_hsb {

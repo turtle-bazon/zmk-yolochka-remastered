@@ -79,6 +79,16 @@
             compatible = "zmk,behavior-status-leds-bt-status";
             #binding-cells = <0>;
         };
+
+        bt_clear: bt_clear {
+            compatible = "zmk,behavior-status-leds-bt-clear";
+            #binding-cells = <0>;
+        };
+
+        bt_clear_all: bt_clear_all {
+            compatible = "zmk,behavior-status-leds-bt-clear-all";
+            #binding-cells = <0>;
+        };
     };
 };
 

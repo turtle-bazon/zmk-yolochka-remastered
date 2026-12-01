@@ -1598,6 +1598,52 @@ static void test_glow_is_not_the_garland(void) {
     zmk_status_leds_toggle_garland();
 }
 
+/* The uniformity must not depend on the clock landing on a convenient value:
+ * at clock zero, exactly on a hue wrap, and after hours of uptime the frame
+ * still has to be one colour — and it must stay one colour on the frames
+ * render() produces after a confirmation overlay expires, not just when
+ * render_glow() is reached directly. */
+static void test_glow_one_colour_at_clock_extremes(void) {
+    current_test = "the glow stays one colour at clock extremes";
+    const int64_t revolution_ms = 360 * 1000 / GLOW_DEG_PER_SEC;
+    const int64_t samples[] = {0, revolution_ms, revolution_ms - 1, 3000000LL};
+
+    state.confirm_until = 0;
+    state.garland = false;
+    stub_layer_active = true;
+    state.mode = STATUS_GLOW;
+
+    for (size_t s = 0; s < sizeof(samples) / sizeof(samples[0]); s++) {
+        state.glow_start = 0;
+        fake_now = samples[s];
+        frame();
+
+        CHECK(!frame_all_dark(), "the glow was dark at %lld ms", (long long)samples[s]);
+        for (size_t i = 1; i < STRIP_LEN; i++) {
+            CHECK(all_equal(pixels[i], pixels[0]), "LED %zu differs at %lld ms, so the glow is not one colour",
+                  i, (long long)samples[s]);
+        }
+    }
+
+    /* Combined with the confirmation overlay: once the garland confirmation
+     * has expired, the frame render() falls back to must still be uniform. */
+    state.confirm_until = 0;
+    zmk_status_leds_toggle_garland();
+    fake_now = state.confirm_until + 1;
+    state.glow_start = fake_now;
+    frame();
+
+    CHECK(state.mode == STATUS_GLOW, "the glow did not come back after the confirmation");
+    CHECK(!frame_all_dark(), "the glow was dark after the confirmation");
+    for (size_t i = 1; i < STRIP_LEN; i++) {
+        CHECK(all_equal(pixels[i], pixels[0]), "LED %zu differs after the confirmation, so the glow is not one colour",
+              i);
+    }
+
+    zmk_status_leds_toggle_garland();
+    stub_layer_active = false;
+}
+
 static void test_two_toggles_inside_one_confirmation(void) {
     current_test = "two toggles inside one confirmation window";
     state.mode = STATUS_GLOW;
@@ -1869,6 +1915,7 @@ int main(void) {
     test_glow_while_control_layer_held();
     test_glow_shows_one_colour();
     test_glow_is_not_the_garland();
+    test_glow_one_colour_at_clock_extremes();
     test_control_layer_event_starts_the_glow();
     test_two_toggles_inside_one_confirmation();
     test_critical_blink_while_glow_runs();

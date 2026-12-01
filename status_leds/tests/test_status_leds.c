@@ -425,6 +425,71 @@ static void test_layer_repeat_ignored(void) {
     CHECK(state.mode == STATUS_IDLE, "re-selecting the same layer started a flash");
 }
 
+static void test_layer_colours(void) {
+    current_test = "the layer colours as shipped";
+    /* Two colours only: amber below the control layer, cyan for it and above.
+     * Pinned exactly because the case decides what an amber mix looks like,
+     * so the value that is sent must be the one that was tuned on the board. */
+    struct led_rgb amber = {.r = 0x40, .g = scale(0x40, 60), .b = 0x00};
+    struct led_rgb cyan = {.r = 0x00, .g = 0x40, .b = 0x40};
+
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+    state.layer = 0;
+
+    send_layer(4);
+    frame();
+    CHECK(all_equal(stub_last_frame[0], amber), "layer 4 was not amber");
+    state.mode = STATUS_IDLE;
+
+    send_layer(5);
+    CHECK(state.mode != STATUS_LAYER, "the control layer drew a layer count");
+    state.mode = STATUS_IDLE;
+
+    send_layer(6);
+    frame();
+    CHECK(all_equal(stub_last_frame[0], cyan), "a layer above the control one was not cyan");
+    state.mode = STATUS_IDLE;
+}
+
+static void test_layer_release_is_ignored(void) {
+    current_test = "releasing a layer leaves the count alone";
+    /* The driver remembers the last layer activated. Letting go must not
+     * redraw a lower count, because a momentary hold is released on almost
+     * every keystroke and the display would flicker between counts. */
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+    state.layer = 0;
+
+    send_layer(3);
+    frame();
+    CHECK(frame_lit_count() == 4, "layer 3 lit %d LEDs, expected 4", frame_lit_count());
+    state.mode = STATUS_IDLE;
+
+    send_layer_state(3, false);
+    CHECK(state.mode == STATUS_IDLE, "releasing a layer started a flash");
+    frame();
+    CHECK(frame_all_dark(), "releasing a layer redrew the strip");
+    CHECK(state.layer == 3, "releasing a layer forgot it");
+    CHECK(all_equal(stub_last_frame[0], (struct led_rgb){0}), "the released layer drew a pixel");
+    state.mode = STATUS_IDLE;
+
+    /* Releasing a layer that was not the one being shown is the case that
+     * tells a guarded release from an unguarded one: with two layers held,
+     * letting go of the older must not redraw its count. */
+    send_layer(4);
+    frame();
+    CHECK(frame_lit_count() == 5, "layer 4 lit %d LEDs, expected 5", frame_lit_count());
+    state.mode = STATUS_IDLE;
+
+    send_layer_state(2, false);
+    CHECK(state.mode == STATUS_IDLE, "releasing an older layer started a flash");
+    frame();
+    CHECK(frame_all_dark(), "releasing an older layer redrew the strip");
+    CHECK(state.layer == 4, "releasing an older layer forgot the current one");
+    state.mode = STATUS_IDLE;
+}
+
 static void test_garland_toggles(void) {
     current_test = "garland toggles";
     state.mode = STATUS_IDLE;
@@ -2239,6 +2304,8 @@ int main(void) {
     test_battery_zero_reports();
     test_layer_count();
     test_layer_repeat_ignored();
+    test_layer_colours();
+    test_layer_release_is_ignored();
     test_garland_toggles();
     test_garland_animates();
     test_garland_survives_status_flash();

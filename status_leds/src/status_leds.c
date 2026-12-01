@@ -90,7 +90,9 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
  * that walks smoothly round the colour wheel, so the layer is obvious even
  * before any key does something. */
 #define CONTROL_LAYER 5
-#define GLOW_DEG_PER_SEC 24
+/* 72 degrees a second: one hue cycle every 5 s. Slow enough to read as a smooth
+ * glow, fast enough that a tap on the control layer shows the colour moving. */
+#define GLOW_DEG_PER_SEC 72
 #define GLOW_SAT 100
 #define GLOW_BRT 45
 

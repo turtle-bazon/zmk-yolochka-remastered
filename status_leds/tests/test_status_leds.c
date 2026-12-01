@@ -1644,6 +1644,46 @@ static void test_glow_one_colour_at_clock_extremes(void) {
     stub_layer_active = false;
 }
 
+/* The glow sweeps 72 degrees a second, so one hue cycle takes exactly 5 s. Both
+ * ends are pinned: at the old 24 degrees a second 5 s is only 120 degrees, so
+ * the cycle would not come round, and at 144 degrees it would come round twice
+ * as often, so half a cycle would already be a full one. */
+static void test_glow_sweeps_a_cycle_in_five_seconds(void) {
+    current_test = "the glow sweeps a cycle in five seconds";
+    CHECK(GLOW_DEG_PER_SEC == 72, "the glow speed is %d degrees a second, not 72", GLOW_DEG_PER_SEC);
+
+    state.confirm_until = 0;
+    state.garland = false;
+    stub_layer_active = true;
+    state.mode = STATUS_GLOW;
+    state.glow_start = 100000;
+    fake_now = 100000;
+    frame();
+
+    struct led_rgb start[STRIP_LEN];
+    for (size_t i = 0; i < STRIP_LEN; i++) {
+        start[i] = pixels[i];
+    }
+
+    fake_now = 100000 + 5000;
+    frame();
+    for (size_t i = 0; i < STRIP_LEN; i++) {
+        CHECK(all_equal(pixels[i], start[i]), "LED %zu had not come round after 5 s, so the cycle is longer than 5 s", i);
+    }
+
+    fake_now = 100000 + 2500;
+    frame();
+    bool half_cycle_differs = false;
+    for (size_t i = 0; i < STRIP_LEN; i++) {
+        if (!all_equal(pixels[i], start[i])) {
+            half_cycle_differs = true;
+        }
+    }
+    CHECK(half_cycle_differs, "half a cycle came round to the same colour, so the glow sweeps faster than 5 s a cycle");
+
+    stub_layer_active = false;
+}
+
 static void test_two_toggles_inside_one_confirmation(void) {
     current_test = "two toggles inside one confirmation window";
     state.mode = STATUS_GLOW;
@@ -1917,6 +1957,7 @@ int main(void) {
     test_glow_is_not_the_garland();
     test_glow_one_colour_at_clock_extremes();
     test_control_layer_event_starts_the_glow();
+    test_glow_sweeps_a_cycle_in_five_seconds();
     test_two_toggles_inside_one_confirmation();
     test_critical_blink_while_glow_runs();
     test_garland_toggle_confirms_on_the_control_layer();

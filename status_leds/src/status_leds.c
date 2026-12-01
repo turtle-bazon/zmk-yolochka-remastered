@@ -59,10 +59,14 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 /* Fifteen steps per second is smooth enough for a chase and cheap to run. */
 #define FRAME_INTERVAL_MS 66
 
-/* Garland: the lit LED steps on every tick, and the chase wraps every lap. */
-#define GARLAND_STEP_MS 250
-#define GARLAND_LAP 12
-#define GARLAND_GLOW 4
+/* Garland: a palette of solid colours, one per LED, shifting along the group
+ * every half second. Each LED shows one palette colour at a flat level, so
+ * the strip steps between colours rather than blending them. */
+#define GARLAND_STEP_MS 500
+#define GARLAND_COLOURS 5
+/* Fully lit palette colours are too bright for five LEDs beside the keys, so
+ * the garland runs at a fixed fraction of each colour. */
+#define GARLAND_BRT 45
 
 /* The idle colour follows the underglow's hue and saturation, but not its
  * brightness below this floor: BRT_START is 10% (about 6 of 255), which is
@@ -96,7 +100,6 @@ static struct {
     bool battery_seen;
     uint8_t layer;
     bool garland;
-    uint32_t garland_frame;
     uint32_t garland_position;
     int64_t garland_last;
 } state = {
@@ -239,26 +242,53 @@ static void render_layer(void) {
     }
 }
 
-/* A warm white that travels around the group, two up and three down. */
+/* The garland palette: solid colours, one per LED, stepped along the group.
+ * Five entries for the five LEDs, so the strip shows five distinct colours at
+ * once and shifts them together rather than blending between them.
+ *
+ * The LEDs sit behind a turquoise case. It passes green and blue well and
+ * attenuates red, so a mixed hue leans on whichever channel the case favours.
+ * What the case does to each colour was reported from the board, not guessed:
+ * orange (red + green) came out green, because green passes and red does not;
+ * purple (red + blue) came out blue, for the same reason. Both of those are
+ * red carrying a second channel, and only the second channel survives - so
+ * neither can be told apart from its partner.
+ *
+ * That leaves the colours built from green, blue and their sum, plus red on
+ * its own, which is dimmed by the case but still its own colour: red, green,
+ * blue, cyan and white. White is red + green + blue, so the case reduces it
+ * towards a pale cyan, and it is kept only as the brightest step of the five -
+ * it is the one entry here that may still read close to cyan on the board. */
+static const struct led_rgb garland_palette[GARLAND_COLOURS] = {
+    {.r = 0xFF, .g = 0x00, .b = 0x00}, /* red - dimmed by the case, still its own colour */
+    {.r = 0x00, .g = 0xFF, .b = 0x00}, /* green */
+    {.r = 0x00, .g = 0x00, .b = 0xFF}, /* blue */
+    {.r = 0x00, .g = 0xFF, .b = 0xFF}, /* cyan - the case's own passband */
+    {.r = 0xFF, .g = 0xFF, .b = 0xFF}, /* white - the brightest step */
+};
+
+/* A palette colour at the garland's own brightness, so the group is festive
+ * without being brighter than the keyboard it sits on. */
+static struct led_rgb garland_colour(uint32_t index) {
+    struct led_rgb colour = garland_palette[index % GARLAND_COLOURS];
+    colour.r = scale(colour.r, GARLAND_BRT);
+    colour.g = scale(colour.g, GARLAND_BRT);
+    colour.b = scale(colour.b, GARLAND_BRT);
+    return colour;
+}
+
+/* The palette shifts along the group every GARLAND_STEP_MS: each LED jumps to
+ * its neighbour's colour, so the colours travel without any fade between. */
 static void render_garland(int64_t now) {
     if (now - state.garland_last >= GARLAND_STEP_MS) {
         state.garland_last = now;
-        state.garland_frame++;
-        /* The wave position is its own counter rather than a modulus of
-         * garland_frame: the frame counter is a uint32_t that wraps, and
-         * deriving the position from it makes the animation freeze for a step
-         * at the wrap (0xffffffff and 0 are both 0 mod 5). */
-        state.garland_position = (state.garland_position + 1) % STRIP_LEN;
+        /* The shift is kept in its own counter, bounded by the palette size,
+         * so it cannot overflow however long the keyboard runs. */
+        state.garland_position = (state.garland_position + 1) % GARLAND_COLOURS;
     }
 
     for (size_t i = 0; i < STRIP_LEN; i++) {
-        /* A warm light travels along the strip. The wave advances one LED per
-         * step, so consecutive LEDs light in turn and the glow clearly walks
-         * up and down the strip. */
-        uint32_t position = state.garland_position;
-        uint32_t distance = (position + STRIP_LEN - i) % STRIP_LEN;
-        uint8_t level = distance < GARLAND_GLOW ? (uint8_t)(0x40 - distance * 0x10) : 0x00;
-        pixels[i] = (struct led_rgb){.r = level, .g = scale(level, 70), .b = scale(level, 30)};
+        pixels[i] = garland_colour(state.garland_position + i);
     }
 }
 

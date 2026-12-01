@@ -366,7 +366,7 @@ static void test_garland_animates(void) {
     struct led_rgb first[STRIP_LENGTH];
     memcpy(first, stub_last_frame, sizeof(first));
 
-    /* The chase steps every GARLAND_STEP_MS; let it move. */
+    /* The palette shifts every GARLAND_STEP_MS; let it move. */
     advance(GARLAND_STEP_MS);
     frame();
     bool changed = false;
@@ -377,9 +377,9 @@ static void test_garland_animates(void) {
     }
     CHECK(changed, "the garland did not move between frames");
 
-    /* It must not sit still for a whole lap either. */
+    /* It must not sit still for the whole palette cycle either. */
     bool moved_again = false;
-    for (int step = 0; step < GARLAND_LAP && !moved_again; step++) {
+    for (int step = 0; step < GARLAND_COLOURS && !moved_again; step++) {
         struct led_rgb before[STRIP_LENGTH];
         memcpy(before, stub_last_frame, sizeof(before));
         advance(GARLAND_STEP_MS);
@@ -521,9 +521,9 @@ static void test_garland_survives_counter_wrap(void) {
     current_test = "garland survives the counter wrap";
     state.mode = STATUS_GARLAND;
     state.garland = true;
-    /* The chase counter is a uint32_t and runs for the life of the keyboard;
-     * near its wrap it must still move and never draw outside the array. */
-    state.garland_frame = 0xFFFFFFFFu - 1;
+    /* The palette position is a small counter that runs for the life of the
+     * keyboard; it must stay inside the palette however long it runs. */
+    state.garland_position = GARLAND_COLOURS - 1;
     state.garland_last = 0;
 
     frame();
@@ -594,43 +594,103 @@ static void test_scale_never_overflows_a_channel(void) {
     }
 }
 
-static void test_garland_uses_every_led(void) {
-    current_test = "the garland visits every LED";
-    /* Two up and three down: the chase must not skip the last LED or run
-     * past the end of the strip. */
+static void test_garland_lights_every_led(void) {
+    current_test = "the garland lights every LED";
+    /* Two up and three down: every LED of the group must show a colour, not
+     * just the ones the old chase happened to reach. */
     state.mode = STATUS_GARLAND;
     state.garland = true;
-    state.garland_frame = 0;
+    state.garland_position = 0;
     state.garland_last = 0;
+    /* A low battery blinks over the garland on purpose, so keep the battery
+     * out of the way while the palette itself is under test. */
+    state.battery_seen = false;
 
-    bool seen[STRIP_LEN] = {false};
-    for (int step = 0; step < GARLAND_LAP; step++) {
+    for (int step = 0; step < GARLAND_COLOURS; step++) {
         frame();
         for (size_t i = 0; i < STRIP_LEN; i++) {
-            if (pixels[i].r || pixels[i].g || pixels[i].b) {
-                seen[i] = true;
-            }
+            CHECK(pixels[i].r || pixels[i].g || pixels[i].b, "LED %zu was dark on step %d", i, step);
         }
         advance(GARLAND_STEP_MS);
-    }
-    for (size_t i = 0; i < STRIP_LEN; i++) {
-        CHECK(seen[i], "LED %zu never lit during a lap", i);
     }
     zmk_status_leds_toggle_garland();
 }
 
-static void test_garland_render_is_warm(void) {
-    current_test = "the garland is warm-coloured";
-    /* A garland of fairy lights is warm white: every lit LED must have more
-     * red than blue. */
+static void test_garland_shows_five_different_colours(void) {
+    current_test = "the garland shows five different colours at once";
+    /* One palette colour per LED: five LEDs, five distinct colours. A gradient
+     * or a single travelling spot would show repeated or dark LEDs instead. */
     state.mode = STATUS_GARLAND;
     state.garland = true;
-    state.garland_frame = 0;
+    state.garland_position = 0;
     state.garland_last = 0;
     frame();
     for (size_t i = 0; i < STRIP_LEN; i++) {
-        CHECK(pixels[i].r >= pixels[i].b, "LED %zu is not warm: r=%u b=%u", i, pixels[i].r,
-              pixels[i].b);
+        for (size_t j = i + 1; j < STRIP_LEN; j++) {
+            CHECK(!all_equal(pixels[i], pixels[j]), "LEDs %zu and %zu show the same colour", i, j);
+        }
+    }
+    zmk_status_leds_toggle_garland();
+}
+
+static void test_garland_colours_shift_each_step(void) {
+    current_test = "the garland colours shift each step";
+    /* Each LED takes its neighbour's colour, so after one step every LED has
+     * changed and the set of colours on the strip is unchanged. */
+    state.mode = STATUS_GARLAND;
+    state.garland = true;
+    state.garland_position = 0;
+    state.garland_last = 0;
+    frame();
+    struct led_rgb before[STRIP_LEN];
+    memcpy(before, pixels, sizeof(before));
+    advance(GARLAND_STEP_MS);
+    frame();
+
+    for (size_t i = 0; i < STRIP_LEN; i++) {
+        CHECK(!all_equal(before[i], pixels[i]), "LED %zu kept its colour", i);
+        CHECK(all_equal(pixels[i], before[(i + 1) % STRIP_LEN]),
+              "LED %zu did not take its neighbour's colour", i);
+    }
+    zmk_status_leds_toggle_garland();
+}
+
+static void test_garland_holds_colour_between_steps(void) {
+    current_test = "the garland holds each colour for its step";
+    /* No fade: halfway through a step every LED still shows exactly the colour
+     * it had at the start of the step. */
+    state.mode = STATUS_GARLAND;
+    state.garland = true;
+    state.garland_position = 0;
+    state.garland_last = 0;
+    frame();
+    struct led_rgb before[STRIP_LEN];
+    memcpy(before, pixels, sizeof(before));
+
+    advance(GARLAND_STEP_MS / 2);
+    frame();
+    for (size_t i = 0; i < STRIP_LEN; i++) {
+        CHECK(all_equal(before[i], pixels[i]), "LED %zu faded in the middle of a step", i);
+    }
+    zmk_status_leds_toggle_garland();
+}
+
+static void test_garland_wraps_after_a_full_cycle(void) {
+    current_test = "the garland returns to its first pattern";
+    state.mode = STATUS_GARLAND;
+    state.garland = true;
+    state.garland_position = 0;
+    state.garland_last = 0;
+    frame();
+    struct led_rgb first[STRIP_LEN];
+    memcpy(first, pixels, sizeof(first));
+
+    for (int step = 0; step < GARLAND_COLOURS; step++) {
+        advance(GARLAND_STEP_MS);
+        frame();
+    }
+    for (size_t i = 0; i < STRIP_LEN; i++) {
+        CHECK(all_equal(first[i], pixels[i]), "LED %zu differs after a full cycle", i);
     }
     zmk_status_leds_toggle_garland();
 }
@@ -699,7 +759,7 @@ static void test_garland_key_animates_the_strip(void) {
     }
     state.mode = STATUS_IDLE;
     state.garland_last = 0;
-    state.garland_frame = 0;
+    state.garland_position = 0;
 
     garland_driver_api.binding_pressed(&binding, event);
     frame();
@@ -843,45 +903,39 @@ static void test_batt_status_returns_to_garland(void) {
     send_battery(80);
 }
 
-static void test_garland_moves_along_the_strip(void) {
-    current_test = "the garland chases along the strip";
+static void test_garland_every_led_sees_every_colour(void) {
+    current_test = "every LED takes every garland colour";
+    /* The colours travel along the group: given a full palette cycle, each of
+     * the five LEDs must have shown each of the five palette colours once. */
     state.mode = STATUS_GARLAND;
     state.garland = true;
     state.battery = 80;
     state.garland_last = 0;
-    state.garland_frame = 0;
+    state.garland_position = 0;
 
-    bool seen[5] = {false, false, false, false, false};
-    int brightest_index[12];
-    for (int step = 0; step < 12; step++) {
+    for (int step = 0; step < GARLAND_COLOURS; step++) {
         frame();
-        int best = -1, best_value = -1;
-        for (size_t i = 0; i < 5; i++) {
-            if (pixels[i].r) {
-                seen[i] = true;
+        for (size_t i = 0; i < STRIP_LEN; i++) {
+            bool matches_palette = false;
+            for (int c = 0; c < GARLAND_COLOURS; c++) {
+                if (all_equal(pixels[i], garland_colour((uint32_t)c))) {
+                    matches_palette = true;
+                }
             }
-            if (pixels[i].r > best_value) {
-                best_value = pixels[i].r;
-                best = (int)i;
-            }
+            CHECK(matches_palette, "LED %zu showed a colour outside the palette on step %d", i,
+                  step);
+            CHECK(pixels[i].r || pixels[i].g || pixels[i].b, "LED %zu was dark on step %d", i, step);
         }
-        brightest_index[step] = best;
-        fake_now += GARLAND_STEP_MS;
+        advance(GARLAND_STEP_MS);
     }
 
-    for (size_t i = 0; i < 5; i++) {
-        CHECK(seen[i], "the garland never lit LED %zu", i);
+    /* After a full cycle the pattern is back where it started. */
+    struct led_rgb after_cycle[STRIP_LEN];
+    memcpy(after_cycle, pixels, sizeof(after_cycle));
+    for (size_t i = 0; i < STRIP_LEN; i++) {
+        CHECK(all_equal(after_cycle[i], garland_colour((uint32_t)i)),
+              "LED %zu is not back to its starting colour", i);
     }
-
-    /* A garland travels: the brightest LED must move from step to step. The
-     * old formula stepped two LEDs at a time and only shimmered in place. */
-    int moves = 0;
-    for (int step = 1; step < 12; step++) {
-        if (brightest_index[step] != brightest_index[step - 1]) {
-            moves++;
-        }
-    }
-    CHECK(moves >= 6, "the bright spot only moved %d times in 12 steps", moves);
 
     state.garland = false;
     state.mode = STATUS_IDLE;
@@ -935,13 +989,16 @@ int main(void) {
     test_scale_with_empty_and_full_input();
     test_profile_index_out_of_range();
     test_strip_length_matches_the_hardware();
-    test_garland_uses_every_led();
-    test_garland_render_is_warm();
+    test_garland_lights_every_led();
+    test_garland_shows_five_different_colours();
+    test_garland_colours_shift_each_step();
+    test_garland_holds_colour_between_steps();
+    test_garland_wraps_after_a_full_cycle();
     test_garland_key_toggles();
     test_garland_key_release_is_quiet();
     test_garland_key_animates_the_strip();
 
-    test_garland_moves_along_the_strip();
+    test_garland_every_led_sees_every_colour();
     test_batt_status_shows_the_level();
     test_low_battery_blinks_once_a_minute();
     test_low_battery_blinks_during_garland();

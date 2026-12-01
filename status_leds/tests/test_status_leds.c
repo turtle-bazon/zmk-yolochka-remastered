@@ -19,6 +19,7 @@
 /* --- stubs -------------------------------------------------------------- */
 
 struct device stub_strip_device = {0};
+bool stub_layer_active = false;
 struct led_rgb stub_last_frame[STRIP_LENGTH];
 int stub_update_calls = 0;
 bool stub_strip_ready = true;
@@ -155,8 +156,14 @@ static void send_profile(uint8_t index) {
     next_profile = NULL;
 }
 
+static void send_layer_state(uint8_t layer, bool pressed);
+
 static void send_layer(uint8_t layer) {
-    struct zmk_layer_state_changed ev = {.layer = layer, .state = true};
+    send_layer_state(layer, true);
+}
+
+static void send_layer_state(uint8_t layer, bool pressed) {
+    struct zmk_layer_state_changed ev = {.layer = layer, .state = pressed};
     next_battery = NULL;
     next_profile = NULL;
     next_layer = &ev;
@@ -1133,8 +1140,54 @@ static void test_scale_with_empty_and_full_input(void) {
     CHECK(scale(3, 50) == 1, "3 at 50%% became %u, expected 1", scale(3, 50));
 }
 
-static void test_low_battery_blinks_once_a_minute(void) {
-    current_test = "a low battery blinks once a minute";
+static void test_battery_changed_does_not_flash(void) {
+    current_test = "a report inside the same five percent step does not flash";
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+    send_battery(71);
+    frame();
+    state.mode = STATUS_IDLE;
+
+    /* 71 and 73 sit in the same five percent step, so the bar would be
+     * pixel-for-pixel identical to the one already shown. */
+    send_battery(73);
+    CHECK(state.mode == STATUS_IDLE, "a change inside one step started a flash");
+}
+
+static void test_battery_step_boundary_flashes(void) {
+    current_test = "crossing a five percent boundary shows the level";
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+    send_battery(74);
+    frame();
+    state.mode = STATUS_IDLE;
+
+    send_battery(75);
+    CHECK(state.mode == STATUS_BATTERY, "crossing up a boundary did not show the level");
+    state.mode = STATUS_IDLE;
+    send_battery(74);
+    CHECK(state.mode == STATUS_BATTERY, "crossing down a boundary did not show the level");
+}
+
+static void test_battery_step_crosses_a_band(void) {
+    current_test = "the step is a fixed level, not a distance from the last report";
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+    send_battery(99);
+    frame();
+    state.mode = STATUS_IDLE;
+
+    /* Four points down but still inside the same step, so nothing shows. */
+    send_battery(95);
+    CHECK(state.mode == STATUS_IDLE, "a four point drop inside one step started a flash");
+
+    /* One point further crosses the 95 boundary, so it shows. */
+    send_battery(94);
+    CHECK(state.mode == STATUS_BATTERY, "crossing the boundary did not show the level");
+}
+
+static void test_low_battery_blinks_every_ten_minutes(void) {
+    current_test = "a low battery blinks once every ten minutes";
     state.mode = STATUS_IDLE;
     state.garland = false;
     send_battery(15);
@@ -1145,6 +1198,13 @@ static void test_low_battery_blinks_once_a_minute(void) {
     state.mode = STATUS_IDLE;
     frame();
     bool quiet = frame_lit_count() != 1;
+
+    /* At three minutes a one-minute blink would have fired; a ten-minute one
+     * must not have. This is what separates the two periods. */
+    fake_now = 3 * 60000 + 400;
+    state.mode = STATUS_IDLE;
+    frame();
+    CHECK(frame_lit_count() != 1, "the warning blinked after 3 minutes, so the period is not ten");
 
     /* Inside the blink window exactly one LED is lit, and it is red. */
     fake_now = (LOW_BATTERY_BLINK_PERIOD_MS * 3) + 400;
@@ -1402,6 +1462,174 @@ static void test_layer_while_garland_resumes(void) {
     CHECK(zmk_status_leds_garland_active(), "the garland did not resume after the layer change");
 }
 
+static void test_glow_while_control_layer_held(void) {
+    current_test = "the control layer glows";
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+    state.confirm_until = 0;
+    fake_now = 100000;
+    stub_layer_active = true;
+    state.mode = STATUS_GLOW;
+    state.glow_start = fake_now;
+    frame();
+    CHECK(!frame_all_dark(), "the glow left the strip dark");
+
+    struct led_rgb first[STRIP_LEN];
+    for (size_t i = 0; i < STRIP_LEN; i++) {
+        first[i] = pixels[i];
+    }
+    fake_now += 300;
+    frame();
+    bool moved = false;
+    for (size_t i = 0; i < STRIP_LEN; i++) {
+        if (memcmp(&first[i], &pixels[i], sizeof(first[i])) != 0) {
+            moved = true;
+        }
+    }
+    CHECK(moved, "the glow did not change colour over time");
+    stub_layer_active = false;
+}
+
+/* The glow has to be timed from the press, not from clock zero: a press that
+ * zeroed the start would make the first frame jump to a hue decided by the
+ * uptime counter, so the colour would be different on every visit. */
+static void test_glow_starts_from_the_press(void) {
+    current_test = "the glow starts at the press";
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+    state.confirm_until = 0;
+    state.glow_start = 0;
+    fake_now = 500000;
+
+    stub_layer_active = true;
+    send_layer(5);
+
+    struct led_rgb at_press[STRIP_LEN];
+    frame();
+    for (size_t i = 0; i < STRIP_LEN; i++) {
+        at_press[i] = pixels[i];
+    }
+
+    fake_now += 50;
+    frame();
+    bool drifted = false;
+    for (size_t i = 0; i < STRIP_LEN; i++) {
+        if (memcmp(&at_press[i], &pixels[i], sizeof(at_press[i])) != 0) {
+            drifted = true;
+        }
+    }
+    CHECK(drifted, "the glow did not advance from the press");
+    CHECK(state.glow_start == 500000, "the glow was not timed from the press");
+
+    stub_layer_active = false;
+    send_layer_state(5, false);
+    CHECK(base_mode() != STATUS_GLOW, "the glow outlived the control layer");
+}
+
+static void test_control_layer_event_starts_the_glow(void) {
+    current_test = "the control layer event starts the glow";
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+    state.confirm_until = 0;
+    stub_layer_active = true;
+    send_layer(5);
+    CHECK(state.mode == STATUS_GLOW, "the control layer did not start the glow");
+
+    stub_layer_active = false;
+    send_layer(5);
+    CHECK(state.mode == STATUS_IDLE, "releasing the control layer did not end the glow");
+}
+
+static void test_two_toggles_inside_one_confirmation(void) {
+    current_test = "two toggles inside one confirmation window";
+    state.mode = STATUS_GLOW;
+    state.garland = false;
+    state.confirm_until = 0;
+    state.battery = 55;
+    state.battery_seen = true;
+    fake_now = 300000;
+    stub_layer_active = true;
+
+    zmk_status_leds_toggle_garland();
+    fake_now += CONFIRM_MS / 2;
+    zmk_status_leds_toggle_garland();
+
+    /* The second press wins: the garland is off again, and the confirmation
+     * must restart from that press rather than keep the first one's deadline. */
+    CHECK(!state.garland, "the second toggle did not turn the garland off");
+    CHECK(state.confirm_mode == STATUS_IDLE, "the confirmation did not follow the last toggle");
+    CHECK(state.confirm_until > fake_now, "the confirmation did not restart at the second press");
+
+    fake_now = state.confirm_until + 1;
+    frame();
+    CHECK(state.mode == STATUS_GLOW, "the glow did not come back after a double toggle");
+}
+
+static void test_critical_blink_while_glow_runs(void) {
+    current_test = "a critical battery blinks while the glow runs";
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+    state.confirm_until = 0;
+    state.glow_start = 1000;
+    state.battery = 5;
+    state.battery_seen = true;
+    fake_now = 600000;
+    stub_layer_active = true;
+
+    memset(pixels, 0, sizeof(pixels));
+    fake_now += CRITICAL_BATTERY_BLINK_PERIOD_MS;
+    frame();
+
+    CHECK(frame_lit_count() == 1, "the critical blink was hidden by the glow (%d lit)",
+          frame_lit_count());
+    CHECK(pixels[0].r > pixels[0].g && pixels[0].r > pixels[0].b, "the critical blink was not red");
+}
+
+static void test_garland_toggle_confirms_on_the_control_layer(void) {
+    current_test = "a garland toggle confirms while the control layer is held";
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+    state.confirm_until = 0;
+    fake_now = 200000;
+    stub_layer_active = true;
+
+    zmk_status_leds_toggle_garland();
+    CHECK(state.garland, "the garland did not turn on");
+    CHECK(state.confirm_until > fake_now, "no confirmation window was armed");
+    frame();
+    CHECK(!frame_all_dark(), "the garland-on confirmation was dark");
+
+    /* Once the window has passed the glow takes over again, and the strip is
+     * lit by the glow rather than left dark. */
+    fake_now = state.confirm_until + 1;
+    frame();
+    CHECK(state.mode == STATUS_GLOW, "the glow did not come back after the confirmation");
+    CHECK(base_mode() == STATUS_GLOW, "the base mode was not the glow after the confirmation");
+    CHECK(!frame_all_dark(), "the glow left the strip dark after the confirmation");
+
+    zmk_status_leds_toggle_garland();
+    CHECK(!state.garland, "the garland did not turn off");
+    frame();
+    CHECK(frame_all_dark(), "the garland-off confirmation was not dark");
+    state.confirm_until = 0;
+    stub_layer_active = false;
+}
+
+static void test_garland_toggle_off_layer_has_no_confirmation(void) {
+    current_test = "a garland toggle away from the control layer has no confirmation";
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+    state.confirm_until = 0;
+    fake_now = 300000;
+    stub_layer_active = false;
+
+    zmk_status_leds_toggle_garland();
+    CHECK(state.garland, "the garland did not turn on");
+    CHECK(state.mode == STATUS_GARLAND, "the garland did not show immediately");
+    CHECK(state.confirm_until == 0, "a confirmation was armed with no control layer");
+    state.garland = false;
+}
+
 static void test_garland_key_during_flash(void) {
     current_test = "the garland key during a status flash";
     state.garland = false;
@@ -1483,6 +1711,46 @@ static void test_battery_event_during_garland(void) {
     fake_now = saved_now;
 }
 
+/* Below 10% the warning is a double blink: two short flashes a minute apart
+ * from each other, rather than the single flash a battery under 20% shows. */
+static void test_critical_battery_double_blinks(void) {
+    current_test = "a critical battery double blinks once a minute";
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+    /* Pin the clock first: start_mode() arms the battery bar from whatever
+     * time it is called at, and an inherited clock would leave the bar
+     * covering the blink window this test samples. */
+    fake_now = 0;
+    send_battery(6);
+    CHECK(state.mode == STATUS_BATTERY, "a battery report did not show the level");
+
+    /* First flash of the pair. */
+    fake_now = CRITICAL_BATTERY_BLINK_PERIOD_MS + 100;
+    frame();
+    CHECK(frame_lit_count() == 1, "the first critical flash did not light one LED");
+    CHECK(pixels[0].r > pixels[0].g && pixels[0].r > pixels[0].b,
+          "the critical flash was not red");
+
+    /* Dark between the two flashes of a pair. */
+    fake_now = CRITICAL_BATTERY_BLINK_PERIOD_MS + 800;
+    frame();
+    CHECK(frame_lit_count() == 0, "the strip stayed lit between the two critical flashes");
+
+    /* Second flash of the pair. */
+    fake_now = CRITICAL_BATTERY_BLINK_PERIOD_MS + 1200;
+    frame();
+    CHECK(frame_lit_count() == 1, "the second critical flash did not light one LED");
+
+    /* Well past the pair the strip is dark again, so this is a double blink
+     * and not a longer steady warning. */
+    fake_now = CRITICAL_BATTERY_BLINK_PERIOD_MS + 3000;
+    frame();
+    CHECK(frame_lit_count() == 0, "the critical warning stayed lit after the pair");
+
+    state.mode = STATUS_IDLE;
+    send_battery(80);
+}
+
 int main(void) {
     test_idle_is_dark();
     test_frames_run_on_low_priority_queue();
@@ -1539,8 +1807,19 @@ int main(void) {
     test_bt_status_returns_to_garland();
     test_bt_status_at_extremes();
     test_layer_while_garland_resumes();
+    test_glow_starts_from_the_press();
+    test_glow_while_control_layer_held();
+    test_control_layer_event_starts_the_glow();
+    test_two_toggles_inside_one_confirmation();
+    test_critical_blink_while_glow_runs();
+    test_garland_toggle_confirms_on_the_control_layer();
+    test_garland_toggle_off_layer_has_no_confirmation();
     test_garland_key_during_flash();
-    test_low_battery_blinks_once_a_minute();
+    test_low_battery_blinks_every_ten_minutes();
+    test_critical_battery_double_blinks();
+    test_battery_changed_does_not_flash();
+    test_battery_step_boundary_flashes();
+    test_battery_step_crosses_a_band();
     test_low_battery_blinks_during_garland();
     test_batt_status_returns_to_garland();
     test_batt_status_at_extremes();

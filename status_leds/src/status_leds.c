@@ -23,6 +23,7 @@
 #include <zmk/events/battery_state_changed.h>
 #include <zmk/events/ble_active_profile_changed.h>
 #include <zmk/events/layer_state_changed.h>
+#include <zmk/keymap.h>
 #include <zmk/rgb_underglow.h>
 #include <zmk/status_leds.h>
 #include <zmk/workqueue.h>
@@ -70,20 +71,47 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 #define FLASH_MS 600
 #define BATTERY_FLASH_MS 1500
 
-/* A battery below 20% blinks one red LED once a minute: 300 ms off/on/off is
- * long enough to catch the eye and short enough not to be a nuisance. */
-#define LOW_BATTERY_BLINK_PERIOD_MS 60000
+/* The battery is a slow indicator, so a report is only worth showing once the
+ * level has moved a whole step; otherwise every periodic report would flash. */
+#define BATTERY_STEP_PERCENT 5
+
+/* Below 20% one red LED blinks once every ten minutes: rare enough to ignore,
+ * timed so it is not missed. Below 10% it blinks twice a minute instead,
+ * because that is the level at which the keyboard is about to die. */
+#define LOW_BATTERY_PERCENT 20
+#define LOW_BATTERY_BLINK_PERIOD_MS 600000
 #define LOW_BATTERY_BLINK_MS 1400
+#define CRITICAL_BATTERY_PERCENT 10
+#define CRITICAL_BATTERY_BLINK_PERIOD_MS 60000
+#define CRITICAL_BATTERY_BLINK_MS 600
+#define CRITICAL_BATTERY_BLINK_GAP_MS 400
+
+/* Holding the layer the LEDs are configured on turns the group into a glow
+ * that walks smoothly round the colour wheel, so the layer is obvious even
+ * before any key does something. */
+#define CONTROL_LAYER 5
+#define GLOW_DEG_PER_SEC 24
+#define GLOW_SAT 100
+#define GLOW_BRT 45
+
+/* Toggling the garland from the control layer shows what was chosen for a
+ * moment before the glow comes back, so the key has visible feedback even
+ * though the glow outranks the garland while the layer is held. */
+#define CONFIRM_MS 1500
 
 static const struct device *const strip = DEVICE_DT_GET(STRIP_NODE);
 
-/* What the LEDs are showing besides the underglow colour, most recent first. */
+/* What the LEDs are showing besides the underglow colour, most recent first.
+ * The glow outranks everything else: while the control layer is held it is
+ * what the group shows, apart from a short confirmation after a garland
+ * toggle and the flashes that report a status change. */
 enum status_mode {
     STATUS_IDLE,
     STATUS_LAYER,
     STATUS_BATTERY,
     STATUS_PROFILE,
     STATUS_GARLAND,
+    STATUS_GLOW,
 };
 
 static struct {
@@ -96,6 +124,10 @@ static struct {
     bool garland;
     uint32_t garland_position;
     int64_t garland_last;
+    bool glow_started;
+    int64_t glow_start;
+    enum status_mode confirm_mode;
+    int64_t confirm_until;
 } state = {
     .mode = STATUS_IDLE,
     .profile = 0,
@@ -386,31 +418,88 @@ static void render_garland(int64_t now) {
     }
 }
 
+static void render_glow(int64_t now) {
+    /* The hue advances smoothly with time and each LED sits a little further
+     * round than its neighbour, so the group drifts through the colours
+     * together instead of stepping between them. Timing from glow_start keeps
+     * the group where it was left instead of jumping back to red each visit. */
+    int64_t elapsed = now - state.glow_start;
+    if (elapsed < 0) {
+        elapsed = 0;
+    }
+    uint32_t hue = (uint32_t)((elapsed * GLOW_DEG_PER_SEC) / 1000) % 360;
+    for (size_t i = 0; i < STRIP_LEN; i++) {
+        struct zmk_led_hsb hsb = {
+            .h = (hue + (uint32_t)(i * 360 / STRIP_LEN)) % 360,
+            .s = GLOW_SAT,
+            .b = GLOW_BRT,
+        };
+        pixels[i] = hsb_to_rgb(hsb);
+    }
+}
+
+/* The mode the group falls back to when nothing is being reported: a garland
+ * toggle confirmation while it lasts, then the glow while the control layer is
+ * held, otherwise the garland if it is on, else dark. */
+static enum status_mode base_mode(void) {
+    if (zmk_keymap_layer_active(CONTROL_LAYER)) {
+        return STATUS_GLOW;
+    }
+    return state.garland ? STATUS_GARLAND : STATUS_IDLE;
+}
+
 static void render(int64_t now) {
-    /* Below 20% one red LED blinks once a minute, but only while idling: a
-     * profile or battery flash is information the user just asked for and
-     * must not be hidden behind it. */
-    /* Below 20% one red LED blinks once a minute, both while idling and while
-     * the garland is playing: a garland must not hide a battery that is about
-     * to die. Profile, layer and battery displays are information the user
-     * just asked for, so the blink stays out of those. */
-    if ((state.mode == STATUS_IDLE || state.mode == STATUS_GARLAND) && state.battery_seen &&
-        state.battery < 20) {
-        int64_t into_minute = now % LOW_BATTERY_BLINK_PERIOD_MS;
-        bool in_blink = into_minute < LOW_BATTERY_BLINK_MS;
-        bool blink_on = (into_minute / (LOW_BATTERY_BLINK_MS / 2)) % 2 == 0;
-        if (in_blink) {
+    /* A dying battery is worth interrupting the glow or the garland for, but
+     * not a status display the user just asked for. Below 20% one red LED
+     * blinks; below 10% it blinks twice as an answer that this is urgent. */
+    enum status_mode base = base_mode();
+    if ((base == STATUS_GARLAND || base == STATUS_GLOW || base == STATUS_IDLE) &&
+        state.battery_seen && state.battery < LOW_BATTERY_PERCENT) {
+        bool critical = state.battery < CRITICAL_BATTERY_PERCENT;
+        int64_t period = critical ? CRITICAL_BATTERY_BLINK_PERIOD_MS : LOW_BATTERY_BLINK_PERIOD_MS;
+        int64_t span = critical ? (2 * CRITICAL_BATTERY_BLINK_MS + CRITICAL_BATTERY_BLINK_GAP_MS)
+                                : LOW_BATTERY_BLINK_MS;
+        int64_t into = now % period;
+        if (into < span) {
             fill((struct led_rgb){0});
-            if (blink_on) {
+            /* Below 10% the window holds two pulses separated by a dark gap,
+             * so the eye reads "twice" rather than one longer blink. */
+            bool on;
+            if (critical) {
+                int64_t pulse = CRITICAL_BATTERY_BLINK_MS;
+                int64_t gap = CRITICAL_BATTERY_BLINK_GAP_MS;
+                on = into < pulse || (into >= pulse + gap && into < 2 * pulse + gap);
+            } else {
+                on = true;
+            }
+            if (on) {
                 pixels[0] = (struct led_rgb){.r = 0x40, .g = 0x00, .b = 0x00};
             }
             return;
         }
     }
 
+    /* Turning the garland on or off from the control layer happens while the
+     * layer glow is showing, so the change would otherwise be invisible. The
+     * confirmation plays in place of the decoration for a moment, without
+     * changing which mode the group is actually in. */
+    bool base_showing =
+        state.mode == STATUS_GARLAND || state.mode == STATUS_GLOW || state.mode == STATUS_IDLE;
+    if (base_showing && now < state.confirm_until && state.confirm_until - now <= CONFIRM_MS) {
+        if (state.confirm_mode == STATUS_GARLAND) {
+            render_garland(now);
+        } else {
+            fill((struct led_rgb){0});
+        }
+        return;
+    }
+
     switch (state.mode) {
     case STATUS_GARLAND:
         render_garland(now);
+        break;
+    case STATUS_GLOW:
+        render_glow(now);
         break;
     case STATUS_BATTERY:
         render_battery();
@@ -436,13 +525,15 @@ static void start_mode(enum status_mode mode, int64_t duration_ms) {
 }
 
 static void expire_mode(int64_t now) {
-    if (state.mode == STATUS_IDLE || state.mode == STATUS_GARLAND) {
+    if (state.mode == STATUS_IDLE || state.mode == STATUS_GARLAND || state.mode == STATUS_GLOW) {
         return;
     }
-    if (now >= state.mode_until) {
-        /* A status flash interrupts the garland, but must not switch it off. */
-        state.mode = state.garland ? STATUS_GARLAND : STATUS_IDLE;
+    if (now < state.mode_until) {
+        return;
     }
+    /* A status flash interrupts the glow or the garland, but must not switch
+     * either off, so the group returns to whatever it was on. */
+    state.mode = base_mode();
 }
 
 static int status_led_listener(const zmk_event_t *eh) {
@@ -456,9 +547,12 @@ static int status_led_listener(const zmk_event_t *eh) {
 
     const struct zmk_battery_state_changed *battery = as_zmk_battery_state_changed(eh);
     if (battery != NULL) {
-        /* Report when the level changes, not on every periodic sample. A first
-         * report always counts, even at 0%, which is the level that matters. */
-        if (!state.battery_seen || battery->state_of_charge != state.battery) {
+        /* Report when the level crosses a 5% step, not on every periodic
+         * sample: ZMK reports about once a minute, which would be a flash a
+         * minute for a level that has not moved. A first report always counts,
+         * even at 0%, because that is the level that matters. */
+        if (!state.battery_seen || battery->state_of_charge / BATTERY_STEP_PERCENT !=
+                                      state.battery / BATTERY_STEP_PERCENT) {
             state.battery = battery->state_of_charge;
             state.battery_seen = true;
             start_mode(STATUS_BATTERY, BATTERY_FLASH_MS);
@@ -467,9 +561,24 @@ static int status_led_listener(const zmk_event_t *eh) {
     }
 
     const struct zmk_layer_state_changed *layer = as_zmk_layer_state_changed(eh);
-    if (layer != NULL && layer->state && layer->layer != state.layer) {
-        state.layer = layer->layer;
-        start_mode(STATUS_LAYER, FLASH_MS);
+    if (layer != NULL) {
+        /* The control layer is held, not toggled, so the glow follows the
+         * event either way: pressed starts it, released ends it. */
+        if (layer->layer == CONTROL_LAYER) {
+            if (layer->state) {
+                state.glow_start = k_uptime_get();
+            }
+            if (state.mode == STATUS_GLOW || state.mode == STATUS_IDLE ||
+                state.mode == STATUS_GARLAND) {
+                state.mode = base_mode();
+                schedule_next_frame();
+            }
+            return ZMK_EV_EVENT_BUBBLE;
+        }
+        if (layer->state && layer->layer != state.layer) {
+            state.layer = layer->layer;
+            start_mode(STATUS_LAYER, FLASH_MS);
+        }
         return ZMK_EV_EVENT_BUBBLE;
     }
 
@@ -510,9 +619,26 @@ static void schedule_next_frame(void) {
 int zmk_status_leds_toggle_garland(void) {
     k_work_cancel_delayable(&frame_work);
     state.garland = !state.garland;
-    state.mode = state.garland ? STATUS_GARLAND : STATUS_IDLE;
     state.garland_last = 0;
     state.garland_position = 0;
+    /* The garland key sits on the control layer, so the toggle happens with that
+     * layer held and the glow showing. Showing what was chosen for a moment is
+     * the only way to see it: the animation itself for on, an empty strip for
+     * off, then back to the glow. render() overlays the confirmation on whatever
+     * the base mode is. Outside that layer there is no glow to interrupt, so no
+     * confirmation is armed. */
+    if (zmk_keymap_layer_active(CONTROL_LAYER)) {
+        state.confirm_mode = state.garland ? STATUS_GARLAND : STATUS_IDLE;
+        state.confirm_until = k_uptime_get() + CONFIRM_MS;
+    } else {
+        state.confirm_until = 0;
+    }
+    /* While the control layer is held the group is showing the glow, so the
+     * toggle must not change that: the confirmation is a render overlay and the
+     * garland only takes over once the layer is released. */
+    state.mode = zmk_keymap_layer_active(CONTROL_LAYER)
+                     ? STATUS_GLOW
+                     : (state.garland ? STATUS_GARLAND : STATUS_IDLE);
     schedule_next_frame();
     return 0;
 }

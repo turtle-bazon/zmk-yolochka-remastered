@@ -701,6 +701,55 @@ static void test_garland_holds_colour_between_steps(void) {
     zmk_status_leds_toggle_garland();
 }
 
+static void test_garland_step_is_exactly_half_a_second(void) {
+    current_test = "the garland waits exactly half a second between steps";
+    /* The half second is the whole timing contract, so it is measured against
+     * the literal millisecond values and not against the constant: a test
+     * written with GARLAND_STEP_MS only proves the code agrees with itself and
+     * would follow the constant anywhere it moved. */
+    CHECK(GARLAND_STEP_MS == 500, "the garland step is %d ms, not 500", (int)GARLAND_STEP_MS);
+    state.mode = STATUS_GARLAND;
+    state.garland = true;
+    state.garland_position = 0;
+    state.garland_last = 0;
+    /* The clock is shared with every other case; this test moves it half a
+     * second, so put it back or the blink parity of later cases shifts. */
+    int64_t saved_now = fake_now;
+    status_led_frame(&frame_work);
+    struct led_rgb before[STRIP_LEN];
+    memcpy(before, pixels, sizeof(before));
+
+    advance(499);
+    status_led_frame(&frame_work);
+    for (size_t i = 0; i < STRIP_LEN; i++) {
+        CHECK(all_equal(before[i], pixels[i]), "LED %zu moved before the step was up", i);
+    }
+
+    advance(1);
+    status_led_frame(&frame_work);
+    for (size_t i = 0; i < STRIP_LEN; i++) {
+        CHECK(!all_equal(before[i], pixels[i]), "LED %zu did not move at the step boundary", i);
+    }
+    zmk_status_leds_toggle_garland();
+    fake_now = saved_now;
+}
+
+static void test_garland_palette_stays_distinct_after_dimming(void) {
+    current_test = "every garland colour stays distinct once dimmed";
+    /* The palette is scaled down to GARLAND_BRT before it reaches the strip, so
+     * two entries that differ in the table could still land on the same pixel
+     * values - which would show as a repeated colour on the board. Compare what
+     * the strip actually receives, not the table. */
+    for (uint32_t i = 0; i < GARLAND_COLOURS; i++) {
+        struct led_rgb a = garland_colour(i);
+        CHECK(a.r || a.g || a.b, "palette entry %u is dark once dimmed", (unsigned)i);
+        for (uint32_t j = i + 1; j < GARLAND_COLOURS; j++) {
+            CHECK(!all_equal(a, garland_colour(j)),
+                  "palette entries %u and %u are the same once dimmed", (unsigned)i, (unsigned)j);
+        }
+    }
+}
+
 static void test_garland_wraps_after_a_full_cycle(void) {
     current_test = "the garland returns to its first pattern";
     state.mode = STATUS_GARLAND;
@@ -1161,6 +1210,8 @@ int main(void) {
     test_garland_shows_five_different_colours();
     test_garland_colours_shift_each_step();
     test_garland_holds_colour_between_steps();
+    test_garland_step_is_exactly_half_a_second();
+    test_garland_palette_stays_distinct_after_dimming();
     test_garland_wraps_after_a_full_cycle();
     test_garland_key_toggles();
     test_garland_key_release_is_quiet();

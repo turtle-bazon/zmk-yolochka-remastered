@@ -66,7 +66,7 @@ Shown on a 5% crossing, or on demand with `&batt_status`. Below 20% blinks once 
 
 ### Control layer
 
-Hold `Z` (layer 5) 220 ms.
+Reached by the `go-settings` combo: hold `&mo 4` on Upper, then press both middle thumb keys together (`&to 5`). No default-layer key opens it.
 
 | Key | Action |
 |---|---|

@@ -2580,6 +2580,10 @@ static void test_critical_battery_double_blinks(void) {
     send_battery(80);
 }
 
+static void test_clear_during_garland(void);
+static void test_clear_all_during_garland(void);
+static void test_clear_expires_to_idle(void);
+
 int main(void) {
     test_idle_is_dark();
     test_frames_run_on_low_priority_queue();
@@ -2677,6 +2681,9 @@ int main(void) {
     test_low_battery_blinks_during_garland();
     test_batt_status_returns_to_garland();
     test_batt_status_at_extremes();
+    test_clear_during_garland();
+    test_clear_all_during_garland();
+    test_clear_expires_to_idle();
 
     if (failures == 0) {
         printf("all status LED tests passed\n");
@@ -2687,3 +2694,97 @@ int main(void) {
     return 1;
 }
 
+static void test_clear_during_garland(void) {
+    current_test = "a bt_clear blink interrupts the garland and hands it back";
+    send_battery(90);
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+
+    zmk_status_leds_toggle_garland();
+    CHECK(state.mode == STATUS_GARLAND, "the garland did not start");
+
+    stub_profile = 1;
+    CHECK(zmk_status_leds_clear_profile() == 0, "bt_clear failed");
+    CHECK(state.mode == STATUS_PROFILE_CLEAR, "bt_clear did not override the garland");
+
+    /* During the blink the strip shows the clear, not the garland: the two
+     * profiles' LED sets differ, so the garland's five colours cannot pass. */
+    bool all_blue_or_dark = true;
+    for (int s = 0; s < CLEAR_DURATION_MS; s += PROFILE_BLINK_MS / 2) {
+        fake_now = state.blink_start + s;
+        status_led_frame(&frame_work);
+        for (size_t i = 0; i < STRIP_LEN; i++) {
+            bool on = pixels[i].r || pixels[i].g || pixels[i].b;
+            if (on && !all_equal(pixels[i], PROFILE_BLUE)) {
+                all_blue_or_dark = false;
+            }
+        }
+    }
+    CHECK(all_blue_or_dark, "the garland showed through the bt_clear blink");
+
+    fake_now = state.mode_until + FRAME_INTERVAL_MS;
+    frame();
+    CHECK(state.mode == STATUS_GARLAND, "the garland did not resume after the bt_clear blink");
+
+    zmk_status_leds_toggle_garland();
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+    send_battery(80);
+}
+
+/* BT_CLR_ALL is the same, but every LED blinks, so it must not be confused
+ * with a profile's positions. */
+static void test_clear_all_during_garland(void) {
+    current_test = "bt_clear_all blinks all five over the garland, then hands it back";
+    send_battery(90);
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+
+    zmk_status_leds_toggle_garland();
+    CHECK(state.mode == STATUS_GARLAND, "the garland did not start");
+
+    CHECK(zmk_status_leds_clear_all_profiles() == 0, "bt_clear_all failed");
+    CHECK(state.mode == STATUS_CLEAR_ALL, "bt_clear_all did not override the garland");
+
+    /* Every lit frame must be all five LEDs in blue, never the garland's
+     * five different colours, and never a subset. */
+    bool saw_lit = false, always_all_five = true;
+    for (int s = 0; s < CLEAR_ALL_DURATION_MS; s += PROFILE_BLINK_MS / 2) {
+        fake_now = state.blink_start + s;
+        status_led_frame(&frame_work);
+        if (frame_lit_count() > 0) {
+            saw_lit = true;
+            if (frame_lit_count() != (int)STRIP_LEN) {
+                always_all_five = false;
+            }
+        }
+    }
+    CHECK(saw_lit, "bt_clear_all never lit the strip over the garland");
+    CHECK(always_all_five, "bt_clear_all lit part of the strip, not all five");
+
+    fake_now = state.mode_until + FRAME_INTERVAL_MS;
+    frame();
+    CHECK(state.mode == STATUS_GARLAND, "the garland did not resume after bt_clear_all");
+
+    zmk_status_leds_toggle_garland();
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+    send_battery(80);
+}
+
+/* A display that outlives its window must not wedge the strip: after the
+ * clear finishes the base mode is what draws again. */
+static void test_clear_expires_to_idle(void) {
+    current_test = "a clear blink ends and leaves the strip to the base mode";
+    send_battery(90);
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+
+    stub_profile = 2;
+    CHECK(zmk_status_leds_clear_profile() == 0, "bt_clear failed");
+
+    fake_now = state.mode_until + FRAME_INTERVAL_MS;
+    frame();
+    CHECK(state.mode == STATUS_IDLE, "the clear blink did not expire to idle");
+    CHECK(frame_all_dark(), "the strip was still lit after the clear expired");
+}

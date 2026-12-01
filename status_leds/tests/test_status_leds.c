@@ -1613,17 +1613,23 @@ static void test_glow_one_colour_at_clock_extremes(void) {
     stub_layer_active = true;
     state.mode = STATUS_GLOW;
 
+    int lit_samples = 0;
     for (size_t s = 0; s < sizeof(samples) / sizeof(samples[0]); s++) {
         state.glow_start = 0;
         fake_now = samples[s];
         frame();
 
-        CHECK(!frame_all_dark(), "the glow was dark at %lld ms", (long long)samples[s]);
+        /* The glow blinks, so a dark frame is legitimate; what must never
+         * happen is the strip showing two different colours at once. */
+        if (!frame_all_dark()) {
+            lit_samples++;
+        }
         for (size_t i = 1; i < STRIP_LEN; i++) {
             CHECK(all_equal(pixels[i], pixels[0]), "LED %zu differs at %lld ms, so the glow is not one colour",
                   i, (long long)samples[s]);
         }
     }
+    CHECK(lit_samples > 0, "every sampled glow frame was dark, so the uniformity check proved nothing");
 
     /* Combined with the confirmation overlay: once the garland confirmation
      * has expired, the frame render() falls back to must still be uniform. */
@@ -1706,18 +1712,23 @@ static void test_glow_holds_one_colour_across_the_whole_sweep(void) {
     memcpy(previous, pixels, sizeof(previous));
 
     int changes = 0;
+    int lit_frames = 0;
     int64_t distinct_examined = 0;
     for (int64_t t = step; t <= revolution_ms; t += step) {
         fake_now = state.glow_start + t;
         frame();
 
-        CHECK(!frame_all_dark(), "the glow was dark at %lld ms into the sweep", (long long)t);
+        /* A dark frame is the blink doing its job, not a fault; only the
+         * colour spread across the LEDs is a property of the glow itself. */
+        if (!frame_all_dark()) {
+            lit_frames++;
+            if (!all_equal(pixels[0], previous[0])) {
+                changes++;
+            }
+        }
         for (size_t i = 1; i < STRIP_LEN; i++) {
             CHECK(all_equal(pixels[i], pixels[0]),
                   "LED %zu differs from LED 0 at %lld ms, so the glow is not one colour there", i, (long long)t);
-        }
-        if (!all_equal(pixels[0], previous[0])) {
-            changes++;
         }
         memcpy(previous, pixels, sizeof(previous));
         distinct_examined++;
@@ -1725,8 +1736,72 @@ static void test_glow_holds_one_colour_across_the_whole_sweep(void) {
 
     CHECK(changes >= 12, "the glow only changed %d times over %lld frames, so it looks frozen",
           changes, (long long)distinct_examined);
+    /* A quarter second lit in every half second is a 50% duty cycle, so over
+     * the sweep the lit frames must land near half. Bounding both sides is
+     * what pins the rhythm: mostly dark would mean the glow barely shows,
+     * mostly lit would mean there is no blink at all. */
+    CHECK(lit_frames >= distinct_examined * 2 / 5 && lit_frames <= distinct_examined * 3 / 5,
+          "%d of %lld frames were lit, which is not the half-and-half of a blink",
+          lit_frames, (long long)distinct_examined);
 
     stub_layer_active = false;
+}
+
+/* The glow is a 250 ms lit, 250 ms dark blink on top of the sweep. Nothing
+ * else in this file pins the rhythm: the other glow tests only tolerate dark
+ * frames, so a glow that was simply on would satisfy them. */
+static void test_glow_blinks_a_quarter_second_on_half(void) {
+    current_test = "the glow blinks a quarter second on and a quarter second off";
+    stub_layer_active = true;
+    state.mode = STATUS_GLOW;
+    state.glow_start = 1000;
+
+    /* Walk one whole second at the frame interval and record which frames are
+     * lit. A quarter-on, quarter-off blink over 500 ms gives exactly two pulses
+     * a second, so the transitions must happen four times in 1000 ms. */
+    int transitions = 0;
+    bool previous_lit = false;
+    int lit_frames = 0;
+    int total = 0;
+    for (fake_now = state.glow_start; fake_now <= state.glow_start + 1000; fake_now += FRAME_INTERVAL_MS) {
+        frame();
+        bool lit = !frame_all_dark();
+        if (total > 0 && lit != previous_lit) {
+            transitions++;
+        }
+        if (lit) {
+            lit_frames++;
+        }
+        previous_lit = lit;
+        total++;
+    }
+
+    /* 1000 ms / 500 ms periods = two full pulses = four edges, plus slack for
+     * where the frame grid falls. */
+    CHECK(transitions >= 3 && transitions <= 5, "the glow changed between dark and lit %d times in a second, "
+                                                "which is not two pulses a second",
+          transitions);
+    CHECK(lit_frames > 0 && lit_frames < total, "the glow was %s for the whole second, so it does not blink",
+          lit_frames == 0 ? "dark" : "lit");
+}
+
+/* The blink must be timed from the press, like the sweep: a quarter second of
+ * light has to be the first thing seen, never a dark half-second wait. */
+static void test_the_glow_is_lit_when_the_layer_is_pressed(void) {
+    current_test = "the glow is lit when the layer is pressed";
+
+    for (int64_t offset = 0; offset < GLOW_BLINK_ON_MS; offset += 50) {
+        state.glow_started = false;
+        state.mode = STATUS_IDLE;
+        fake_now = 4000000 + offset;
+        stub_layer_active = true;
+        send_layer_state(CONTROL_LAYER, true);
+        frame();
+
+        CHECK(state.mode == STATUS_GLOW, "the layer press did not start the glow at %lld ms", (long long)offset);
+        CHECK(!frame_all_dark(), "the glow was dark %lld ms after the press, so the blink starts out of phase",
+              (long long)offset);
+    }
 }
 
 static void test_two_toggles_inside_one_confirmation(void) {
@@ -2004,6 +2079,8 @@ int main(void) {
     test_control_layer_event_starts_the_glow();
     test_glow_sweeps_a_cycle_in_five_seconds();
     test_glow_holds_one_colour_across_the_whole_sweep();
+    test_glow_blinks_a_quarter_second_on_half();
+    test_the_glow_is_lit_when_the_layer_is_pressed();
     test_two_toggles_inside_one_confirmation();
     test_critical_blink_while_glow_runs();
     test_garland_toggle_confirms_on_the_control_layer();

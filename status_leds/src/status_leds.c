@@ -95,6 +95,12 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 #define GLOW_DEG_PER_SEC 72
 #define GLOW_SAT 100
 #define GLOW_BRT 45
+/* The glow blinks on top of the sweep: a quarter second lit, a quarter second
+ * dark, one pulse every half second. Two pulses a second cannot be mistaken
+ * for the garland's half-second palette shift, and the darkness makes the
+ * group obvious even when the hue happens to match the case colour. */
+#define GLOW_BLINK_PERIOD_MS 500
+#define GLOW_BLINK_ON_MS 250
 
 /* Toggling the garland from the control layer shows what was chosen for a
  * moment before the glow comes back, so the key has visible feedback even
@@ -429,15 +435,21 @@ static void render_glow(int64_t now) {
     if (elapsed < 0) {
         elapsed = 0;
     }
+
+    /* The sweep blinks on a quarter-second on, quarter-second off rhythm. The
+     * pattern is timed from glow_start too, so a blink never starts mid-dark:
+     * pressing the layer always shows a lit frame for a quarter second. */
+    if (elapsed % GLOW_BLINK_PERIOD_MS >= GLOW_BLINK_ON_MS) {
+        fill((struct led_rgb){0});
+        return;
+    }
+
     struct zmk_led_hsb hsb = {
         .h = (uint32_t)((elapsed * GLOW_DEG_PER_SEC) / 1000) % 360,
         .s = GLOW_SAT,
         .b = GLOW_BRT,
     };
-    struct led_rgb colour = hsb_to_rgb(hsb);
-    for (size_t i = 0; i < STRIP_LEN; i++) {
-        pixels[i] = colour;
-    }
+    fill(hsb_to_rgb(hsb));
 }
 
 /* The mode the group falls back to when nothing is being reported: a garland

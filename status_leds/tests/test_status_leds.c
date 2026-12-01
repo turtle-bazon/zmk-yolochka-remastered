@@ -25,6 +25,7 @@ bool stub_strip_ready = true;
 bool stub_underglow_on = true;
 struct zmk_led_hsb stub_underglow_colour = {.h = 0, .s = 100, .b = 100};
 uint8_t stub_battery_soc = 50;
+uint8_t stub_profile = 0;
 int stub_schedule_calls = 0;
 int64_t stub_last_delay_ms = 0;
 
@@ -85,7 +86,10 @@ struct zmk_led_hsb zmk_rgb_underglow_calc_hue(int direction) {
 
 uint8_t zmk_battery_state_of_charge(void) { return stub_battery_soc; }
 
-int zmk_ble_active_profile_index(void) { return 0; }
+/* The profile the firmware is on right now. The driver keeps a copy of this
+ * from the profile event, but the key must show what is true now, not what
+ * was last reported. */
+int zmk_ble_active_profile_index(void) { return stub_profile; }
 
 const struct zmk_battery_state_changed *as_zmk_battery_state_changed(const zmk_event_t *eh) {
     (void)eh;
@@ -141,6 +145,9 @@ static void send_battery(uint8_t level) {
 
 static void send_profile(uint8_t index) {
     struct zmk_ble_active_profile_changed ev = {.index = index};
+    /* On hardware the event and the profile index agree, as the battery
+     * event and zmk_battery_state_of_charge agree. */
+    stub_profile = index;
     next_battery = NULL;
     next_profile = &ev;
     next_layer = NULL;
@@ -161,7 +168,6 @@ static bool all_equal(struct led_rgb a, struct led_rgb b) {
     return a.r == b.r && a.g == b.g && a.b == b.b;
 }
 
-
 static bool frame_all_dark(void) {
     for (size_t i = 0; i < STRIP_LENGTH; i++) {
         if (stub_last_frame[i].r || stub_last_frame[i].g || stub_last_frame[i].b) {
@@ -170,6 +176,26 @@ static bool frame_all_dark(void) {
     }
     return true;
 }
+
+/* A blinking display is legitimately dark on half its frames, so a single
+ * frame cannot show that a mode works. Walk two blink periods and report
+ * whether any frame drawn had a lit pixel. */
+static bool model_lights_at_some_point(void) {
+    int64_t saved_now = fake_now;
+    bool lit = false;
+
+    for (int step = 0; step < 4 && !lit; step++) {
+        frame();
+        if (!frame_all_dark()) {
+            lit = true;
+        }
+        fake_now += FLASH_MS / 2;
+    }
+
+    fake_now = saved_now;
+    return lit;
+}
+
 
 static int frame_lit_count(void) {
     int lit = 0;
@@ -941,6 +967,148 @@ static void test_garland_every_led_sees_every_colour(void) {
     state.mode = STATUS_IDLE;
 }
 
+static void test_bt_status_shows_the_profile(void) {
+    current_test = "the profile key shows the profile on demand";
+    state.garland = false;
+    state.mode = STATUS_IDLE;
+
+    /* A profile event is not needed: the key must read the profile the
+     * firmware is actually on, not wait for a change to be reported. Use a
+     * non-zero profile so a stale copy of the default would show up. */
+    stub_profile = 2;
+    int rc = zmk_status_leds_show_profile();
+    CHECK(rc == 0, "showing the profile failed");
+    CHECK(state.mode == STATUS_PROFILE, "the profile key did not switch to the profile display");
+    CHECK(state.profile == 2, "the profile key showed profile %d, not the active one",
+          state.profile);
+    frame();
+    CHECK(!frame_all_dark(), "the profile display was blank");
+    CHECK(all_equal(pixels[0], profile_colour(2)),
+          "the profile display did not show the active profile's colour");
+
+    /* It must blink, so the colour is recognisable as a status rather than
+     * mistaken for a steady state of the strip. */
+    bool saw_on = false;
+    bool saw_off = false;
+    for (int i = 0; i < 12; i++) {
+        frame();
+        if (frame_all_dark()) {
+            saw_off = true;
+        } else {
+            saw_on = true;
+        }
+    }
+    CHECK(saw_on, "the profile display never lit the strip");
+    CHECK(saw_off, "the profile display did not blink");
+
+    /* And it must expire back to idle rather than stay forever. */
+    fake_now = state.mode_until + FRAME_INTERVAL_MS;
+    frame();
+    CHECK(state.mode == STATUS_IDLE, "the profile display never went back to idle");
+    CHECK(frame_all_dark(), "the profile display left the LEDs lit after expiring");
+    stub_profile = 0;
+}
+
+static void test_bt_status_returns_to_garland(void) {
+    current_test = "the profile key returns to the garland";
+    send_battery(90);
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+
+    zmk_status_leds_toggle_garland();
+    CHECK(state.mode == STATUS_GARLAND, "the garland did not start");
+
+    int rc = zmk_status_leds_show_profile();
+    CHECK(rc == 0, "showing the profile failed");
+    CHECK(state.mode == STATUS_PROFILE, "the profile key did not override the garland");
+
+    fake_now = state.mode_until + FRAME_INTERVAL_MS;
+    frame();
+    CHECK(state.mode == STATUS_GARLAND, "the garland did not resume after the profile display");
+
+    zmk_status_leds_toggle_garland();
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+    send_battery(80);
+}
+
+static void test_bt_status_at_extremes(void) {
+    current_test = "the profile key at the highest and lowest profile";
+    state.garland = false;
+    state.mode = STATUS_IDLE;
+
+    /* The lowest profile. The display blinks, so sample it over a whole
+     * blink rather than depending on which frame lands on the "on" half. */
+    stub_profile = 0;
+    CHECK(zmk_status_leds_show_profile() == 0, "showing the lowest profile failed");
+    CHECK(state.profile == 0, "the profile key showed %d, not profile 0", state.profile);
+    CHECK(model_lights_at_some_point(), "profile 0 never lit the strip");
+
+    /* The highest index the firmware handles. */
+    fake_now = state.mode_until + FRAME_INTERVAL_MS;
+    frame();
+    stub_profile = 255;
+    CHECK(zmk_status_leds_show_profile() == 0, "showing an unusual profile failed");
+    CHECK(state.profile == 255, "the profile key showed %d, not profile 255", state.profile);
+    CHECK(model_lights_at_some_point(), "an unusual profile never lit the strip");
+
+    /* Pressed twice in a row it must still end up back at idle, not stuck. */
+    stub_profile = 1;
+    zmk_status_leds_show_profile();
+    zmk_status_leds_show_profile();
+    CHECK(state.mode == STATUS_PROFILE, "pressing the profile key twice left the display off");
+    fake_now = state.mode_until + FRAME_INTERVAL_MS;
+    frame();
+    CHECK(state.mode == STATUS_IDLE, "the display never went back to idle");
+    CHECK(frame_all_dark(), "the strip stayed lit after the display expired");
+
+    stub_profile = 0;
+}
+
+static void test_layer_while_garland_resumes(void) {
+    current_test = "a layer change during the garland resumes it";
+    state.garland = true;
+    state.mode = STATUS_IDLE;
+    send_layer(3);
+    CHECK(state.mode == STATUS_LAYER, "the layer change did not take over the strip");
+    /* Sample over a whole blink: the layer display blinks. */
+    CHECK(model_lights_at_some_point(), "the layer display never lit the strip");
+    fake_now = state.mode_until + FRAME_INTERVAL_MS;
+    frame();
+    CHECK(state.mode == STATUS_GARLAND, "the layer display did not expire back to the garland");
+    CHECK(state.garland, "the garland was switched off by the layer change");
+    CHECK(zmk_status_leds_garland_active(), "the garland did not resume after the layer change");
+}
+
+static void test_garland_key_during_flash(void) {
+    current_test = "the garland key during a status flash";
+    state.garland = false;
+    state.mode = STATUS_IDLE;
+    stub_profile = 2;
+    zmk_status_leds_show_profile();
+    CHECK(state.mode == STATUS_PROFILE, "the profile display did not start");
+
+    struct zmk_behavior_binding binding = {.behavior_dev = "status_leds_garland"};
+    struct zmk_behavior_binding_event event = {.position = 0, .layer = 5, .pressed = true};
+    garland_driver_api.binding_pressed(&binding, event);
+    CHECK(state.garland, "the garland key did not switch the garland on mid-flash");
+
+    /* The flash keeps its time, then the garland shows. */
+    fake_now = state.mode_until + FRAME_INTERVAL_MS;
+    frame();
+    CHECK(state.garland, "the garland did not survive the end of the flash");
+
+    /* And off again mid-flash leaves the strip dark when the flash ends. */
+    stub_profile = 3;
+    zmk_status_leds_show_profile();
+    garland_driver_api.binding_pressed(&binding, event);
+    CHECK(!state.garland, "the garland key did not switch the garland off mid-flash");
+    fake_now = state.mode_until + FRAME_INTERVAL_MS;
+    frame();
+    CHECK(frame_all_dark(), "the strip stayed lit after the flash with the garland off");
+    stub_profile = 0;
+}
+
 static void test_batt_status_shows_the_level(void) {
     current_test = "the battery key shows the level on demand";
     state.garland = false;
@@ -1000,6 +1168,11 @@ int main(void) {
 
     test_garland_every_led_sees_every_colour();
     test_batt_status_shows_the_level();
+    test_bt_status_shows_the_profile();
+    test_bt_status_returns_to_garland();
+    test_bt_status_at_extremes();
+    test_layer_while_garland_resumes();
+    test_garland_key_during_flash();
     test_low_battery_blinks_once_a_minute();
     test_low_battery_blinks_during_garland();
     test_batt_status_returns_to_garland();

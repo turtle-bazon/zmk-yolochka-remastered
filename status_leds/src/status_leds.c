@@ -6,10 +6,10 @@
 
 /*
  * The status LED group is five extra WS2812 LEDs on their own data line, two
- * above the keys and three below. They mirror the underglow colour when
- * nothing else has anything to say, and flash to report the active Bluetooth
- * profile, the battery level and the active layer. The garland mode turns
- * them into a slow chase, for a Christmas tree look.
+ * above the keys and three below. They stay dark when nothing is happening and
+ * flash to report the active Bluetooth profile, the battery level and the
+ * active layer, then go dark again. The garland mode steps a palette of solid
+ * colours along the group, for a Christmas tree look.
  */
 
 #include <zephyr/device.h>
@@ -37,25 +37,6 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 
 #define STRIP_LEN DT_PROP(STRIP_NODE, chain_length)
 
-/* Shown when the underglow cannot report its colour at all. */
-#ifdef CONFIG_ZMK_RGB_UNDERGLOW_HUE_START
-#define UNDERGLOW_HUE CONFIG_ZMK_RGB_UNDERGLOW_HUE_START
-#define UNDERGLOW_SAT CONFIG_ZMK_RGB_UNDERGLOW_SAT_START
-#define UNDERGLOW_BRT CONFIG_ZMK_RGB_UNDERGLOW_BRT_START
-#else
-#define UNDERGLOW_HUE 0
-#define UNDERGLOW_SAT 100
-#define UNDERGLOW_BRT 100
-#endif
-
-/* The underglow is capped at this brightness to keep its current draw down;
- * five status LEDs at full white would draw more than the strip they follow. */
-#ifdef CONFIG_ZMK_RGB_UNDERGLOW_BRT_MAX
-#define UNDERGLOW_BRT_MAX CONFIG_ZMK_RGB_UNDERGLOW_BRT_MAX
-#else
-#define UNDERGLOW_BRT_MAX 100
-#endif
-
 /* Fifteen steps per second is smooth enough for a chase and cheap to run. */
 #define FRAME_INTERVAL_MS 66
 
@@ -67,11 +48,6 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 /* Fully lit palette colours are too bright for five LEDs beside the keys, so
  * the garland runs at a fixed fraction of each colour. */
 #define GARLAND_BRT 45
-
-/* The idle colour follows the underglow's hue and saturation, but not its
- * brightness below this floor: BRT_START is 10% (about 6 of 255), which is
- * invisible on five LEDs. */
-#define IDLE_BRT_MIN 35
 
 #define FLASH_MS 600
 #define BATTERY_FLASH_MS 1500
@@ -438,6 +414,10 @@ int zmk_status_leds_show_battery(void) {
 
 int zmk_status_leds_show_profile(void) {
     k_work_cancel_delayable(&frame_work);
+    /* Read the profile now rather than trusting the copy kept from the last
+     * profile event: if that event was missed, the key would show a stale
+     * profile. The battery key reads its level the same way. */
+    state.profile = zmk_ble_active_profile_index();
     start_mode(STATUS_PROFILE, FLASH_MS * 3);
     schedule_next_frame();
     return 0;

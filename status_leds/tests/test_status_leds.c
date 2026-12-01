@@ -1840,6 +1840,31 @@ static void test_glow_blink_edges_are_exact(void) {
     }
 }
 
+/* A clock that goes backwards (resume from sleep, an RTC that was just set)
+ * must not leave the strip dark or on a colour the sweep never reaches. A
+ * negative elapsed would make the hue negative, which is not a hue at all. */
+static void test_glow_survives_the_clock_going_backwards(void) {
+    current_test = "the glow survives the clock going backwards";
+
+    /* Reference: the colour the sweep shows at exactly the start instant. */
+    fake_now = 9000000;
+    stub_layer_active = true;
+    state.glow_started = false;
+    state.mode = STATUS_GLOW;
+    state.glow_start = fake_now;
+    frame();
+    CHECK(!frame_all_dark(), "the glow was dark before the clock moved");
+    struct led_rgb at_start = pixels[0];
+
+    fake_now = 1000;
+    frame();
+    CHECK(!frame_all_dark(), "the glow went dark when the clock went backwards");
+    for (size_t i = 1; i < STRIP_LENGTH; i++) {
+        CHECK(all_equal(pixels[i], pixels[0]), "LED %zu differs after the clock jumped back", i);
+    }
+    CHECK(all_equal(pixels[0], at_start), "the glow left the sweep when the clock jumped back, not the start colour");
+}
+
 static void test_two_toggles_inside_one_confirmation(void) {
     current_test = "two toggles inside one confirmation window";
     state.mode = STATUS_GLOW;
@@ -2117,6 +2142,7 @@ int main(void) {
     test_glow_holds_one_colour_across_the_whole_sweep();
     test_glow_blinks_a_quarter_second_on_half();
     test_glow_blink_edges_are_exact();
+    test_glow_survives_the_clock_going_backwards();
     test_the_glow_is_lit_when_the_layer_is_pressed();
     test_two_toggles_inside_one_confirmation();
     test_critical_blink_while_glow_runs();

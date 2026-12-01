@@ -1957,6 +1957,11 @@ static void test_the_garland_choice_comes_back_after_a_restart(void) {
 
     CHECK(settings_stub_load() == 0, "the settings store refused the saved garland value");
     CHECK(state.garland, "the garland stayed off, so the saved choice was not restored");
+    /* A restored garland that never draws is indistinguishable from off: the
+     * strip has to be lit by the animation, not merely flagged. */
+    fake_now = 0;
+    status_led_frame(&frame_work);
+    CHECK(!frame_all_dark(), "the restored garland was flagged on but the strip stayed dark");
 }
 
 /* Nothing was ever saved: the strip must boot dark, not guess. */
@@ -1968,6 +1973,46 @@ static void test_no_saved_garland_leaves_it_off(void) {
 
     CHECK(settings_stub_load() != 0, "the load handler claimed a value that was never saved");
     CHECK(!state.garland, "a missing saved value turned the garland on");
+}
+
+/* Turning it back off must also persist, so a restart keeps it off rather than
+ * resurrecting the last time it was on. */
+static void test_saving_the_garland_off_sticks(void) {
+    current_test = "saving the garland off sticks";
+    state.garland = false;
+    state.mode = STATUS_GLOW;
+    stub_saved_any = 0;
+    stub_save_count = 0;
+
+    zmk_status_leds_toggle_garland();
+    CHECK(state.garland, "the first toggle did not turn the garland on");
+    zmk_status_leds_toggle_garland();
+    CHECK(!state.garland, "the second toggle did not turn the garland off");
+
+    state.garland = true;
+    CHECK(settings_stub_load() == 0, "the settings store refused the saved value");
+    CHECK(!state.garland, "the saved off state did not survive the restart");
+}
+
+/* A restored garland must still step aside for the control layer, and come back
+ * when the layer is released: persistence must not pin the mode. */
+static void test_restored_garland_yields_to_the_glow(void) {
+    current_test = "a restored garland yields to the glow";
+    state.garland = false;
+    state.mode = STATUS_GLOW;
+    stub_saved_any = 0;
+
+    zmk_status_leds_toggle_garland();
+    state.garland = false;
+    state.mode = STATUS_GLOW;
+    CHECK(settings_stub_load() == 0, "the settings store refused the saved value");
+    CHECK(state.garland, "the garland was not restored");
+
+    send_layer(CONTROL_LAYER);
+    CHECK(state.mode == STATUS_GLOW, "the restored garland kept the strip instead of glowing");
+
+    send_layer_state(CONTROL_LAYER, false);
+    CHECK(state.garland, "releasing the control layer forgot the restored garland");
 }
 
 static void test_two_toggles_inside_one_confirmation(void) {
@@ -2253,6 +2298,8 @@ int main(void) {
     test_the_garland_choice_is_saved();
     test_the_garland_choice_comes_back_after_a_restart();
     test_no_saved_garland_leaves_it_off();
+    test_saving_the_garland_off_sticks();
+    test_restored_garland_yields_to_the_glow();
     test_critical_blink_while_glow_runs();
     test_garland_toggle_confirms_on_the_control_layer();
     test_garland_toggle_off_layer_has_no_confirmation();

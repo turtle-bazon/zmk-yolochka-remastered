@@ -540,6 +540,37 @@ static void test_layer_two_held(void) {
     stub_layer_mask = 0;
 }
 
+static void test_battery_flash_keeps_held_layer(void) {
+    current_test = "a battery flash does not lose a held layer";
+    /* A battery report can arrive while a momentary layer is held. The flash
+     * takes the strip for BATTERY_FLASH_MS, but the layer is still held, so
+     * the pattern has to come back rather than the group falling to idle. */
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+    state.battery_seen = true;
+    state.battery = 80;
+
+    stub_layer_mask = 1u << 2;
+    send_layer(2);
+    frame();
+    CHECK(!all_equal(stub_last_frame[1], (struct led_rgb){0}), "layer 2 was not drawn first");
+
+    send_battery(50);
+    frame();
+    CHECK(state.mode == STATUS_BATTERY, "the battery report did not flash");
+    CHECK(!frame_all_dark(), "the battery bar was dark");
+
+    fake_now += BATTERY_FLASH_MS + 1;
+    frame();
+    CHECK(state.mode == STATUS_LAYER, "the held layer did not come back, mode %d", state.mode);
+    CHECK(!all_equal(stub_last_frame[1], (struct led_rgb){0}), "layer 2's LED stayed dark");
+
+    stub_layer_mask = 0;
+    state.mode = base_mode();
+    frame();
+    CHECK(frame_all_dark(), "the layer LEDs stayed on after release");
+}
+
 static void test_garland_toggles(void) {
     current_test = "garland toggles";
     state.mode = STATUS_IDLE;
@@ -2367,6 +2398,7 @@ int main(void) {
     test_layer_twice_still_shows();
     test_layer_colours();
     test_layer_two_held();
+    test_battery_flash_keeps_held_layer();
     test_layer_and_glow_together();
     test_garland_toggles();
     test_garland_animates();

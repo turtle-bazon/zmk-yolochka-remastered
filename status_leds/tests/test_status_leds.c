@@ -1540,6 +1540,64 @@ static void test_control_layer_event_starts_the_glow(void) {
     CHECK(state.mode == STATUS_IDLE, "releasing the control layer did not end the glow");
 }
 
+/* The glow puts one colour on the whole group. That is what separates it from
+ * the garland, which shows a different palette colour on each LED; a glow that
+ * spread its hue along the strip would look like a slow garland. */
+static void test_glow_shows_one_colour(void) {
+    current_test = "the glow shows one colour";
+    state.mode = STATUS_GLOW;
+    state.garland = false;
+    state.confirm_until = 0;
+    fake_now = 100000;
+    stub_layer_active = true;
+    state.glow_start = fake_now;
+    frame();
+
+    CHECK(!frame_all_dark(), "the glow left the strip dark");
+    for (size_t i = 1; i < STRIP_LEN; i++) {
+        CHECK(all_equal(pixels[i], pixels[0]), "LED %zu differs from LED 0, so the glow is spread over the strip", i);
+    }
+    stub_layer_active = false;
+}
+
+/* The glow and the garland must not be confusable: the glow is uniform, the
+ * garland is not. Both halves are checked in one test so it cannot pass by
+ * comparing a glow against a dark strip. */
+static void test_glow_is_not_the_garland(void) {
+    current_test = "the glow is not the garland";
+    state.confirm_until = 0;
+    fake_now = 100000;
+    stub_layer_active = true;
+    state.mode = STATUS_GLOW;
+    state.glow_start = fake_now;
+    frame();
+
+    bool glow_uniform = true;
+    for (size_t i = 1; i < STRIP_LEN; i++) {
+        if (!all_equal(pixels[i], pixels[0])) {
+            glow_uniform = false;
+        }
+    }
+    CHECK(glow_uniform, "the glow was not one colour, so it cannot be told from the garland");
+
+    state.mode = STATUS_GARLAND;
+    state.garland = true;
+    state.garland_position = 0;
+    state.garland_last = 0;
+    frame();
+
+    bool garland_spread = false;
+    for (size_t i = 1; i < STRIP_LEN; i++) {
+        if (!all_equal(pixels[i], pixels[0])) {
+            garland_spread = true;
+        }
+    }
+    CHECK(garland_spread, "the garland was one colour too, so the two effects look the same");
+
+    stub_layer_active = false;
+    zmk_status_leds_toggle_garland();
+}
+
 static void test_two_toggles_inside_one_confirmation(void) {
     current_test = "two toggles inside one confirmation window";
     state.mode = STATUS_GLOW;
@@ -1809,6 +1867,8 @@ int main(void) {
     test_layer_while_garland_resumes();
     test_glow_starts_from_the_press();
     test_glow_while_control_layer_held();
+    test_glow_shows_one_colour();
+    test_glow_is_not_the_garland();
     test_control_layer_event_starts_the_glow();
     test_two_toggles_inside_one_confirmation();
     test_critical_blink_while_glow_runs();

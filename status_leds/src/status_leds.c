@@ -419,22 +419,22 @@ static void render_garland(int64_t now) {
 }
 
 static void render_glow(int64_t now) {
-    /* The hue advances smoothly with time and each LED sits a little further
-     * round than its neighbour, so the group drifts through the colours
-     * together instead of stepping between them. Timing from glow_start keeps
-     * the group where it was left instead of jumping back to red each visit. */
+    /* One hue for the whole group, sweeping with time. Every LED showing the
+     * same colour is what tells the glow apart from the garland, which puts a
+     * different palette colour on each LED. Timing from glow_start keeps the
+     * group where it was left instead of jumping back to red each visit. */
     int64_t elapsed = now - state.glow_start;
     if (elapsed < 0) {
         elapsed = 0;
     }
-    uint32_t hue = (uint32_t)((elapsed * GLOW_DEG_PER_SEC) / 1000) % 360;
+    struct zmk_led_hsb hsb = {
+        .h = (uint32_t)((elapsed * GLOW_DEG_PER_SEC) / 1000) % 360,
+        .s = GLOW_SAT,
+        .b = GLOW_BRT,
+    };
+    struct led_rgb colour = hsb_to_rgb(hsb);
     for (size_t i = 0; i < STRIP_LEN; i++) {
-        struct zmk_led_hsb hsb = {
-            .h = (hue + (uint32_t)(i * 360 / STRIP_LEN)) % 360,
-            .s = GLOW_SAT,
-            .b = GLOW_BRT,
-        };
-        pixels[i] = hsb_to_rgb(hsb);
+        pixels[i] = colour;
     }
 }
 

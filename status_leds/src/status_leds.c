@@ -61,10 +61,21 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 
 /* Garland: the lit LED steps on every tick, and the chase wraps every lap. */
 #define GARLAND_STEP_MS 250
-#define GARLAND_LAP 10
+#define GARLAND_LAP 12
+#define GARLAND_GLOW 4
+
+/* The idle colour follows the underglow's hue and saturation, but not its
+ * brightness below this floor: BRT_START is 10% (about 6 of 255), which is
+ * invisible on five LEDs. */
+#define IDLE_BRT_MIN 35
 
 #define FLASH_MS 600
 #define BATTERY_FLASH_MS 1500
+
+/* A battery below 20% blinks one red LED once a minute: 300 ms off/on/off is
+ * long enough to catch the eye and short enough not to be a nuisance. */
+#define LOW_BATTERY_BLINK_PERIOD_MS 60000
+#define LOW_BATTERY_BLINK_MS 1400
 
 static const struct device *const strip = DEVICE_DT_GET(STRIP_NODE);
 
@@ -86,6 +97,7 @@ static struct {
     uint8_t layer;
     bool garland;
     uint32_t garland_frame;
+    uint32_t garland_position;
     int64_t garland_last;
 } state = {
     .mode = STATUS_IDLE,
@@ -141,6 +153,10 @@ static void fill(struct led_rgb colour) {
 }
 
 static void show(void) {
+    if (!device_is_ready(strip)) {
+        return;
+    }
+
     int err = led_strip_update_rgb(strip, pixels, STRIP_LEN);
     if (err < 0) {
         LOG_ERR("Failed to update the status LEDs (%d)", err);
@@ -172,6 +188,14 @@ static struct led_rgb underglow_colour(void) {
         hsb.b = UNDERGLOW_BRT_MAX;
     }
 
+    /* The underglow often runs very dim (BRT_START is 10, about 6 of 255).
+     * Mirroring that literally makes five status LEDs look dead, so the hue
+     * and saturation are followed but a dim setting is lifted to a visible
+     * floor. An explicit zero stays dark: that is the user asking for off. */
+    if (hsb.b > 0 && hsb.b < IDLE_BRT_MIN) {
+        hsb.b = IDLE_BRT_MIN;
+    }
+
     return hsb_to_rgb(hsb);
 }
 
@@ -194,14 +218,39 @@ static struct led_rgb profile_colour(uint8_t profile) {
 /* Battery level as a bar: one LED per 20%, red when it is getting low. Even
  * an empty battery keeps one red LED lit, since a dark strip looks like no
  * status at all. */
-static void render_battery(void) {
-    uint8_t lit = (state.battery + 19) / 20;
-    struct led_rgb colour = state.battery <= 20
-                                ? (struct led_rgb){.r = 0x40, .g = 0x00, .b = 0x00}
-                                : (struct led_rgb){.r = 0x00, .g = 0x40, .b = 0x00};
+/* How many of the five LEDs the battery level fills: five at 80-100%, four at
+ * 60-80%, three at 40-60%, two at 20-40%, and one below that. */
+static uint8_t battery_leds_lit(uint8_t percent) {
+    if (percent >= 80) {
+        return 5;
+    }
+    if (percent >= 60) {
+        return 4;
+    }
+    if (percent >= 40) {
+        return 3;
+    }
+    if (percent >= 20) {
+        return 2;
+    }
+    return 1;
+}
 
-    if (lit == 0) {
-        lit = 1;
+static void render_battery(void) {
+    uint8_t lit = battery_leds_lit(state.battery);
+
+    const struct led_rgb green = {.r = 0x00, .g = 0x40, .b = 0x00};
+    const struct led_rgb orange = {.r = 0x40, .g = scale(0x40, 50), .b = 0x00};
+    const struct led_rgb red = {.r = 0x40, .g = 0x00, .b = 0x00};
+
+    /* Green from 60% up, orange in the middle, red at the bottom. */
+    struct led_rgb colour;
+    if (state.battery < 20) {
+        colour = red;
+    } else if (state.battery < 60) {
+        colour = orange;
+    } else {
+        colour = green;
     }
 
     fill((struct led_rgb){0});
@@ -231,17 +280,41 @@ static void render_garland(int64_t now) {
     if (now - state.garland_last >= GARLAND_STEP_MS) {
         state.garland_last = now;
         state.garland_frame++;
+        /* The wave position is its own counter rather than a modulus of
+         * garland_frame: the frame counter is a uint32_t that wraps, and
+         * deriving the position from it makes the animation freeze for a step
+         * at the wrap (0xffffffff and 0 are both 0 mod 5). */
+        state.garland_position = (state.garland_position + 1) % STRIP_LEN;
     }
 
     for (size_t i = 0; i < STRIP_LEN; i++) {
-        /* Every LED is lit, brightest just after the chase passes it. */
-        uint32_t distance = (state.garland_frame + i * 2) % GARLAND_LAP;
-        uint8_t level = distance < 5 ? 0x40 - distance * 8 : 0x00;
+        /* A warm light travels along the strip. The wave advances one LED per
+         * step, so consecutive LEDs light in turn and the glow clearly walks
+         * up and down the strip. */
+        uint32_t position = state.garland_position;
+        uint32_t distance = (position + STRIP_LEN - i) % STRIP_LEN;
+        uint8_t level = distance < GARLAND_GLOW ? (uint8_t)(0x40 - distance * 0x10) : 0x00;
         pixels[i] = (struct led_rgb){.r = level, .g = scale(level, 70), .b = scale(level, 30)};
     }
 }
 
 static void render(int64_t now) {
+    /* Below 20% one red LED blinks once a minute, but only while idling: a
+     * profile or battery flash is information the user just asked for and
+     * must not be hidden behind it. */
+    if (state.mode == STATUS_IDLE && state.battery_seen && state.battery < 20) {
+        int64_t into_minute = now % LOW_BATTERY_BLINK_PERIOD_MS;
+        bool in_blink = into_minute < LOW_BATTERY_BLINK_MS;
+        bool blink_on = (into_minute / (LOW_BATTERY_BLINK_MS / 2)) % 2 == 0;
+        if (in_blink) {
+            fill((struct led_rgb){0});
+            if (blink_on) {
+                pixels[0] = (struct led_rgb){.r = 0x40, .g = 0x00, .b = 0x00};
+            }
+            return;
+        }
+    }
+
     switch (state.mode) {
     case STATUS_GARLAND:
         render_garland(now);
@@ -346,6 +419,7 @@ int zmk_status_leds_toggle_garland(void) {
     state.garland = !state.garland;
     state.mode = state.garland ? STATUS_GARLAND : STATUS_IDLE;
     state.garland_last = 0;
+    state.garland_position = 0;
     schedule_next_frame();
     return 0;
 }
@@ -354,10 +428,24 @@ bool zmk_status_leds_garland_active(void) {
     return state.garland;
 }
 
+int zmk_status_leds_show_battery(void) {
+    k_work_cancel_delayable(&frame_work);
+    state.battery = zmk_battery_state_of_charge();
+    state.battery_seen = true;
+    start_mode(STATUS_BATTERY, BATTERY_FLASH_MS);
+    schedule_next_frame();
+    return 0;
+}
+
 static int status_leds_init(void) {
+    /* The strip driver and this driver both initialise at APPLICATION
+     * priority, so their order is decided by the link, not by the code. A
+     * not-ready strip here used to abort the driver for the whole session,
+     * with no frames and no visible error (CONFIG_LOG is off in this build),
+     * which looks exactly like a dead LED group. The frame handler waits for
+     * the device instead, so a late strip only costs the first frames. */
     if (!device_is_ready(strip)) {
-        LOG_ERR("Status LED strip is not ready");
-        return -ENODEV;
+        LOG_WRN("Status LED strip is not ready yet, deferring the first frame");
     }
 
     state.battery = zmk_battery_state_of_charge();

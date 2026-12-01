@@ -14,5 +14,6 @@ if(CONFIG_ZMK_STATUS_LEDS)
     zephyr_library_sources(
         status_leds/src/status_leds.c
         status_leds/src/behavior_status_leds_garland.c
+        status_leds/src/behavior_status_leds_batt_status.c
     )
 endif()

@@ -24,6 +24,7 @@ int stub_update_calls = 0;
 bool stub_strip_ready = true;
 bool stub_underglow_on = true;
 struct zmk_led_hsb stub_underglow_colour = {.h = 0, .s = 100, .b = 100};
+uint8_t stub_battery_soc = 50;
 int stub_schedule_calls = 0;
 int64_t stub_last_delay_ms = 0;
 
@@ -82,7 +83,7 @@ struct zmk_led_hsb zmk_rgb_underglow_calc_hue(int direction) {
     return colour;
 }
 
-uint8_t zmk_battery_state_of_charge(void) { return 50; }
+uint8_t zmk_battery_state_of_charge(void) { return stub_battery_soc; }
 
 int zmk_ble_active_profile_index(void) { return 0; }
 
@@ -354,14 +355,21 @@ static void test_battery_bar(void) {
     CHECK(frame_lit_count() == 5, "100%% should light all 5 LEDs, got %d", frame_lit_count());
     CHECK(!frame_all_dark(), "100%% frame is dark");
 
-    /* One LED per 20%, rounded up, so 21% lights two. */
+    /* Bands as specified: 80-100 five, 60-80 four, 40-60 three, 20-40 two,
+     * and below 20 a single LED. Each boundary belongs to the band above it,
+     * so 20% lights two. */
     send_battery(21);
     frame();
     CHECK(frame_lit_count() == 2, "21%% should light 2 LEDs, got %d", frame_lit_count());
 
     send_battery(20);
     frame();
-    CHECK(frame_lit_count() == 1, "20%% should light 1 LED, got %d", frame_lit_count());
+    CHECK(frame_lit_count() == 2, "20%% is the bottom of the two-LED band, got %d",
+          frame_lit_count());
+
+    send_battery(19);
+    frame();
+    CHECK(frame_lit_count() == 1, "19%% should light 1 LED, got %d", frame_lit_count());
 
     send_battery(1);
     frame();
@@ -547,12 +555,27 @@ static void test_no_overflow_at_extremes(void) {
     CHECK(dark.r == 0 && dark.g == 0 && dark.b == 0, "black is not black");
 }
 
-static void test_init_fails_without_strip(void) {
-    current_test = "init without a strip";
+static void test_init_defers_without_strip(void) {
+    current_test = "init defers without a strip";
+    /* A not-ready strip must not end the driver for the session: that was the
+     * original bug, and it looked exactly like a dead LED group. Init now
+     * starts the frames anyway and the handler waits for the device. */
     stub_strip_ready = false;
+    int before = stub_schedule_calls + stub_lowprio_schedule_calls;
     int rc = status_leds_init();
-    CHECK(rc != 0, "init succeeded with no strip");
+    CHECK(rc == 0, "init gave up with a strip that was not ready yet");
+    CHECK(stub_schedule_calls + stub_lowprio_schedule_calls > before,
+          "init did not schedule a frame when the strip was not ready");
+
+    /* The frame handler must survive a not-ready strip without writing. */
+    int writes_before = stub_update_calls;
+    frame();
+    CHECK(stub_update_calls == writes_before, "a frame wrote to a strip that was not ready");
+
+    /* Once the strip is ready the next frame draws normally. */
     stub_strip_ready = true;
+    frame();
+    CHECK(stub_update_calls > writes_before, "no frame reached the strip after it became ready");
 }
 
 static void test_init_starts_frames(void) {
@@ -716,10 +739,15 @@ static void test_profile_index_out_of_range(void) {
         struct led_rgb c = profile_colour(unusual[i]);
         CHECK(c.r || c.g || c.b, "profile %u has no colour", unusual[i]);
     }
-    /* And a flash with such an index must still be a flash, not a blank. */
+    /* And a flash with such an index must still be a flash, not a blank. The
+     * clock is placed at the bright half of the flash and the deadline pushed
+     * out, so the check does not depend on time or expiry left by an earlier
+     * test. */
     state.mode = STATUS_IDLE;
     state.garland = false;
     send_profile(255);
+    fake_now = FLASH_MS * 1000;
+    state.mode_until = fake_now + FLASH_MS * 10;
     frame();
     CHECK(!frame_all_dark(), "an unusual profile index left the strip dark");
 }
@@ -800,6 +828,121 @@ static void test_scale_with_empty_and_full_input(void) {
     CHECK(scale(3, 50) == 1, "3 at 50%% became %u, expected 1", scale(3, 50));
 }
 
+static void test_low_battery_blinks_once_a_minute(void) {
+    current_test = "a low battery blinks once a minute";
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+    send_battery(15);
+    CHECK(state.mode == STATUS_BATTERY, "a battery report did not show the level");
+
+    /* Outside the blink window the strip is not forced to a single red LED. */
+    fake_now = 10000;
+    state.mode = STATUS_IDLE;
+    frame();
+    bool quiet = frame_lit_count() != 1;
+
+    /* Inside the blink window exactly one LED is lit, and it is red. */
+    fake_now = (LOW_BATTERY_BLINK_PERIOD_MS * 3) + 400;
+    state.mode = STATUS_IDLE;
+    frame();
+    CHECK(frame_lit_count() == 1, "the low-battery blink lit %d LEDs", frame_lit_count());
+    CHECK(pixels[0].r > pixels[0].g && pixels[0].r > pixels[0].b, "the blink was not red");
+    CHECK(quiet, "the blink window is the whole minute, so it never stops");
+}
+
+static void test_dim_underglow_is_still_visible(void) {
+    current_test = "a dim underglow still lights the status LEDs";
+    /* BRT_START is 10 (about 6 of 255). Mirroring that literally left all
+     * five LEDs looking dead, which is what the user reported. */
+    state.mode = STATUS_IDLE;
+    state.garland = false;
+    state.battery = 80;
+    stub_underglow_on = true;
+    stub_underglow_colour = (struct zmk_led_hsb){.h = 40, .s = 100, .b = 10};
+    frame();
+    /* Brightness 10 alone renders to about 25 of 255, which reads as "off" on
+     * five small LEDs. The floor lifts it into a plainly visible range. */
+    int brightest = 0;
+    for (size_t i = 0; i < STRIP_LENGTH; i++) {
+        if (pixels[i].r > brightest) {
+            brightest = pixels[i].r;
+        }
+        if (pixels[i].g > brightest) {
+            brightest = pixels[i].g;
+        }
+    }
+    CHECK(brightest >= 64, "brightness 10 stayed at %d of 255, too dim to see", brightest);
+
+    /* An explicit zero is the user asking for off and must stay dark. */
+    stub_underglow_colour = (struct zmk_led_hsb){.h = 40, .s = 100, .b = 0};
+    frame();
+    CHECK(frame_all_dark(), "brightness 0 was lifted to a visible colour");
+}
+
+static void test_garland_moves_along_the_strip(void) {
+    current_test = "the garland chases along the strip";
+    state.mode = STATUS_GARLAND;
+    state.garland = true;
+    state.battery = 80;
+    state.garland_last = 0;
+    state.garland_frame = 0;
+
+    bool seen[5] = {false, false, false, false, false};
+    int brightest_index[12];
+    for (int step = 0; step < 12; step++) {
+        frame();
+        int best = -1, best_value = -1;
+        for (size_t i = 0; i < 5; i++) {
+            if (pixels[i].r) {
+                seen[i] = true;
+            }
+            if (pixels[i].r > best_value) {
+                best_value = pixels[i].r;
+                best = (int)i;
+            }
+        }
+        brightest_index[step] = best;
+        fake_now += GARLAND_STEP_MS;
+    }
+
+    for (size_t i = 0; i < 5; i++) {
+        CHECK(seen[i], "the garland never lit LED %zu", i);
+    }
+
+    /* A garland travels: the brightest LED must move from step to step. The
+     * old formula stepped two LEDs at a time and only shimmered in place. */
+    int moves = 0;
+    for (int step = 1; step < 12; step++) {
+        if (brightest_index[step] != brightest_index[step - 1]) {
+            moves++;
+        }
+    }
+    CHECK(moves >= 6, "the bright spot only moved %d times in 12 steps", moves);
+
+    state.garland = false;
+    state.mode = STATUS_IDLE;
+}
+
+static void test_batt_status_shows_the_level(void) {
+    current_test = "the battery key shows the level on demand";
+    state.garland = false;
+    state.mode = STATUS_IDLE;
+
+    next_battery = NULL;
+    stub_battery_soc = 90;
+    int rc = zmk_status_leds_show_battery();
+    CHECK(rc == 0, "showing the battery failed");
+    CHECK(state.mode == STATUS_BATTERY, "the battery key did not switch to the battery display");
+    frame();
+    /* 90% is in the top band: green, and most of the strip lit. */
+    CHECK(!frame_all_dark(), "the battery display was blank at 90 percent");
+    CHECK(pixels[0].g > pixels[0].r, "90 percent was not shown green");
+
+    /* It must expire back to the idle colour rather than stay forever. */
+    fake_now += BATTERY_FLASH_MS + FRAME_INTERVAL_MS;
+    frame();
+    CHECK(state.mode == STATUS_IDLE, "the battery display never went back to idle");
+}
 int main(void) {
     test_idle_mirrors_underglow();
     test_frames_run_on_low_priority_queue();
@@ -823,7 +966,7 @@ int main(void) {
     test_frames_rearm();
     test_hsb_to_rgb();
     test_no_overflow_at_extremes();
-    test_init_fails_without_strip();
+    test_init_defers_without_strip();
     test_init_starts_frames();
     test_colour_is_written_to_strip();
     test_percent_above_100_holds();
@@ -837,10 +980,17 @@ int main(void) {
     test_garland_key_release_is_quiet();
     test_garland_key_animates_the_strip();
 
+    test_dim_underglow_is_still_visible();
+    test_garland_moves_along_the_strip();
+    test_batt_status_shows_the_level();
+    test_low_battery_blinks_once_a_minute();
+
     if (failures == 0) {
         printf("all status LED tests passed\n");
         return 0;
     }
+
     printf("%d check(s) failed\n", failures);
     return 1;
 }
+

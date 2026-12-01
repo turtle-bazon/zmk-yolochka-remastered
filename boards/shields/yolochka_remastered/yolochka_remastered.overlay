@@ -65,6 +65,11 @@
             compatible = "zmk,behavior-status-leds-garland";
             #binding-cells = <0>;
         };
+
+        batt_status: batt_status {
+            compatible = "zmk,behavior-status-leds-batt-status";
+            #binding-cells = <0>;
+        };
     };
 };
 

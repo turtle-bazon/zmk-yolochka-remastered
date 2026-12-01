@@ -135,6 +135,8 @@ int64_t k_uptime_get(void);
 
 #define LOG_MODULE_DECLARE(...)
 #define LOG_ERR(...)
+#define LOG_WRN(...)
+#define LOG_INF(...)
 
 /* --- events ------------------------------------------------------------- */
 

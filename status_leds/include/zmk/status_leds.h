@@ -14,3 +14,7 @@ int zmk_status_leds_toggle_garland(void);
 
 /* True while the garland animation is showing. */
 bool zmk_status_leds_garland_active(void);
+
+/* Shows the battery level now, without waiting for a report to change, and
+ * holds it long enough to read. Returns 0 on success. */
+int zmk_status_leds_show_battery(void);
